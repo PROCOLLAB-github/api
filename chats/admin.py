@@ -11,6 +11,7 @@ from django.core.exceptions import PermissionDenied
 from django.core.cache import cache
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -56,8 +57,11 @@ from chats.models import (
 from chats.notifications import (
     Mode,
     chat_mention_recipients,
+    notification_modes,
     notification_settings,
     set_notification_mode,
+    set_sound_enabled,
+    sound_enabled,
 )
 from chats.permissions import accessible_chats, can_publish_in_program_channel
 from chats.program_channels import (
@@ -76,7 +80,8 @@ from chats.utils import get_user_channel_cache_key
 from chats.websockets_settings import ChatType, EventGroupType, EventType
 from files.models import UserFile
 from files.exceptions import SelectelUploadError
-from files.service import CDN, SelectelSwiftStorage, create_user_upload
+from files.chat_storage import PrivateChatStorage
+from files.service import CDN, create_user_upload
 
 
 @admin.display(description="Пользователи чата")
@@ -200,6 +205,37 @@ class ChatSearchAdmin(admin.ModelAdmin):
         if not self.has_view_or_change_permission(request, chat):
             raise PermissionDenied
         return chat
+
+    def notification_settings_view(self, request, object_id):
+        chat = self.get_chat_for_member(request, object_id)
+        settings = notification_settings(request.user, self.model, chat.pk)
+        form = NotificationSettingsForm(
+            request.POST if request.method == "POST" else None, initial=settings
+        )
+        form.fields["mode"].choices = notification_modes(self.model)
+        if request.method == "POST" and form.is_valid():
+            set_notification_mode(
+                request.user, self.model, chat.pk, form.cleaned_data["mode"]
+            )
+            self.message_user(request, "Настройки уведомлений сохранены.")
+            return redirect(
+                "admin:" + self.message_search_url_name + "_notifications", chat.pk
+            )
+        return TemplateResponse(
+            request,
+            "admin/chats/notification_settings.html",
+            {
+                **self.admin_site.each_context(request),
+                "opts": self.model._meta,
+                "title": "Настройки уведомлений",
+                "form": form,
+                "muted_until": settings["muted_until"],
+                "back_url": reverse(
+                    "admin:" + self.message_search_url_name, args=[chat.pk]
+                ),
+            },
+            status=400 if form.errors else 200,
+        )
 
     def extra_channel_context(self, request, chat):
         return {}
@@ -461,7 +497,7 @@ class NotificationSettingsForm(forms.Form):
 
 
 class GroupChatAdmin(ChatSearchAdmin):
-    cdn = CDN(storage=SelectelSwiftStorage())
+    cdn = CDN(storage=PrivateChatStorage())
 
     def get_urls(self):
         return [
@@ -496,36 +532,6 @@ class GroupChatAdmin(ChatSearchAdmin):
                 prefix + "_notifications", args=[chat.pk]
             ),
         }
-
-    def notification_settings_view(self, request, object_id):
-        chat = self.get_chat_for_member(request, object_id)
-        settings = notification_settings(request.user, self.model, chat.pk)
-        form = NotificationSettingsForm(
-            request.POST if request.method == "POST" else None, initial=settings
-        )
-        if request.method == "POST" and form.is_valid():
-            set_notification_mode(
-                request.user, self.model, chat.pk, form.cleaned_data["mode"]
-            )
-            self.message_user(request, "Настройки уведомлений сохранены.")
-            return redirect(
-                "admin:" + self.message_search_url_name + "_notifications", chat.pk
-            )
-        return TemplateResponse(
-            request,
-            "admin/chats/notification_settings.html",
-            {
-                **self.admin_site.each_context(request),
-                "opts": self.model._meta,
-                "title": "Настройки уведомлений",
-                "form": form,
-                "muted_until": settings["muted_until"],
-                "back_url": reverse(
-                    "admin:" + self.message_search_url_name, args=[chat.pk]
-                ),
-            },
-            status=400 if form.errors else 200,
-        )
 
     def publish_message(self, request, object_id):
         chat = self.get_chat_for_member(request, object_id)
@@ -718,18 +724,23 @@ class ChatAdmin(GroupChatAdmin):
     )
 
     def get_queryset(self, request):
-        if request.user.is_superuser:
-            return super().get_queryset(request)
         return accessible_chats(request.user, ProjectChat).select_related("project")
 
     def has_view_permission(self, request, obj=None):
-        if request.user.is_superuser:
-            return super().has_view_permission(request, obj)
         chats = accessible_chats(request.user, ProjectChat)
         return (chats if obj is None else chats.filter(pk=obj.pk)).exists()
 
     def has_module_permission(self, request):
         return super().has_module_permission(request) or self.has_view_permission(request)
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
     def save_publication(self, chat_id, **data):
         return create_project_message(chat_id=chat_id, **data)
@@ -751,26 +762,22 @@ class DirectChatAdmin(ChatSearchAdmin):
         return request.user.is_staff
 
     def get_queryset(self, request):
-        if request.user.is_superuser:
-            return super().get_queryset(request)
         return accessible_chats(request.user, DirectChat)
 
     def has_view_permission(self, request, obj=None):
-        if request.user.is_superuser:
-            return super().has_view_permission(request, obj)
         return (
             obj is None
             or accessible_chats(request.user, DirectChat).filter(pk=obj.pk).exists()
         )
 
     def has_add_permission(self, request):
-        return request.user.is_superuser and super().has_add_permission(request)
+        return False
 
     def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser and super().has_change_permission(request, obj)
+        return False
 
     def has_delete_permission(self, request, obj=None):
-        return request.user.is_superuser and super().has_delete_permission(request, obj)
+        return False
 
     def get_urls(self):
         return [
@@ -780,6 +787,13 @@ class DirectChatAdmin(ChatSearchAdmin):
                     require_http_methods(["GET", "POST"])(self.incoming_settings)
                 ),
                 name="chats_directchat_incoming_settings",
+            ),
+            path(
+                "<slug:object_id>/notification-settings/",
+                self.admin_site.admin_view(
+                    require_http_methods(["GET", "POST"])(self.notification_settings_view)
+                ),
+                name=self.message_search_url_name + "_notifications",
             ),
             path(
                 "<slug:object_id>/privacy/",
@@ -800,10 +814,16 @@ class DirectChatAdmin(ChatSearchAdmin):
     def incoming_settings(self, request):
         form = DirectPrivacyForm(
             request.POST if request.method == "POST" else None,
-            initial={"incoming": get_incoming_policy(request.user)},
+            initial={
+                "incoming": get_incoming_policy(request.user),
+                "sound": "on" if sound_enabled(request.user) else "off",
+            },
         )
         if request.method == "POST" and form.is_valid():
-            set_incoming_policy(request.user, form.cleaned_data["incoming"])
+            with transaction.atomic():
+                set_incoming_policy(request.user, form.cleaned_data["incoming"])
+                if form.cleaned_data["sound"]:
+                    set_sound_enabled(request.user, form.cleaned_data["sound"] == "on")
             self.message_user(request, "Настройки сохранены.")
             return redirect("admin:chats_directchat_incoming_settings")
         return TemplateResponse(
@@ -822,6 +842,9 @@ class DirectChatAdmin(ChatSearchAdmin):
 
     def extra_channel_context(self, request, chat):
         return {
+            "notification_settings_url": reverse(
+                "admin:" + self.message_search_url_name + "_notifications", args=[chat.pk]
+            ),
             "direct_read_route": "admin:" + self.message_search_url_name + "_read",
             "direct_privacy_url": reverse(
                 "admin:" + self.message_search_url_name + "_privacy", args=[chat.pk]
@@ -919,6 +942,11 @@ class DirectPrivacyForm(forms.Form):
             "required": "Выберите, кто может начать диалог.",
         },
     )
+    sound = forms.ChoiceField(
+        label="Звук новых сообщений",
+        choices=[("on", "Включен"), ("off", "Выключен")],
+        required=False,
+    )
 
 
 class DirectSpamReportForm(forms.Form):
@@ -964,21 +992,19 @@ class DirectChatSpamReportAdmin(admin.ModelAdmin):
 class ChatMessageAdmin(admin.ModelAdmin):
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
-        if request.user.is_superuser:
-            return queryset
         chat_model = self.model._meta.get_field("chat").related_model
         return queryset.filter(
             chat_id__in=accessible_chats(request.user, chat_model).values("pk")
         )
 
     def has_add_permission(self, request):
-        return request.user.is_superuser and super().has_add_permission(request)
+        return False
 
     def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser and super().has_change_permission(request, obj)
+        return False
 
     def has_delete_permission(self, request, obj=None):
-        return request.user.is_superuser and super().has_delete_permission(request, obj)
+        return False
 
 
 @admin.register(ProjectChatMessage)
@@ -1043,7 +1069,13 @@ class FileToMessageAdmin(admin.ModelAdmin):
 
     def get_queryset(self, request):
         queryset = super().get_queryset(request)
-        return queryset if request.user.is_superuser else queryset.none()
+        if not request.user.is_superuser:
+            return queryset.none()
+        return queryset.filter(
+            Q(direct_message__chat__in=accessible_chats(request.user, DirectChat))
+            | Q(project_message__chat__in=accessible_chats(request.user, ProjectChat))
+            | Q(channel_message__chat__in=accessible_chats(request.user, ProgramChannel))
+        )
 
     def has_view_permission(self, request, obj=None):
         return request.user.is_superuser

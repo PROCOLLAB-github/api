@@ -11,8 +11,11 @@ from chats.models import ProgramChannel
 from chats.notifications import (
     Mode,
     chat_mention_recipients,
+    notification_modes,
     notification_settings,
     set_notification_mode,
+    set_sound_enabled,
+    sound_enabled,
 )
 from chats.pagination import MessageListPagination
 from chats.permissions import can_publish_in_program_channel
@@ -35,6 +38,11 @@ class ChatNotificationSettingsView(GenericAPIView):
     serializer_class = NotificationModeInput
     chat_model = None
 
+    def get_serializer(self, *args, **kwargs):
+        serializer = super().get_serializer(*args, **kwargs)
+        serializer.fields["mode"].choices = notification_modes(self.chat_model)
+        return serializer
+
     def get(self, request, id):
         chat = get_accessible_chat(request.user, self.chat_model, id)
         return Response(notification_settings(request.user, self.chat_model, chat.pk))
@@ -46,6 +54,35 @@ class ChatNotificationSettingsView(GenericAPIView):
             set_notification_mode(
                 request.user, self.chat_model, id, form.validated_data["mode"]
             )
+        )
+
+
+class ChatSoundInput(serializers.Serializer):
+    sound_enabled = serializers.BooleanField(
+        error_messages={
+            "invalid": "Укажите, включен ли звук.",
+            "required": "Укажите, включен ли звук.",
+        }
+    )
+
+
+@method_decorator(never_cache, name="dispatch")
+class ChatSoundSettingsView(GenericAPIView):
+    permission_classes = [IsAuthenticated]
+    serializer_class = ChatSoundInput
+
+    def get(self, request):
+        return Response({"sound_enabled": sound_enabled(request.user)})
+
+    def put(self, request):
+        form = self.get_serializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        return Response(
+            {
+                "sound_enabled": set_sound_enabled(
+                    request.user, form.validated_data["sound_enabled"]
+                )
+            }
         )
 
 

@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
 
 from chats.channel_events import notify_channel_change
@@ -26,6 +27,9 @@ from chats.serializers import (
     ProjectChatMessageListSerializer,
 )
 from files.models import UserFile
+from files.chat_storage import is_private_chat_upload
+
+MAX_MESSAGE_ATTACHMENTS = 20
 
 
 def _normalize_client_message_id(value):
@@ -48,6 +52,8 @@ def _normalize_message(text, file_urls):
         not isinstance(url, str) or not url or "\x00" in url for url in file_urls
     ):
         raise MessageValidationException("Некорректный список вложений.")
+    if len(file_urls) > MAX_MESSAGE_ATTACHMENTS:
+        raise MessageValidationException("К сообщению можно прикрепить до 20 файлов.")
     if not text.strip() and not file_urls:
         raise MessageValidationException("Сообщение не может быть пустым.")
     if len(text) > DirectChatMessage._meta.get_field("text").max_length:
@@ -84,7 +90,10 @@ def _get_files(file_urls, author):
         )
         .order_by("pk")
     }
-    if len(files) != len(file_urls):
+    if len(files) != len(file_urls) or (
+        settings.CHAT_PRIVATE_UPLOAD_ROOT
+        and not all(map(is_private_chat_upload, file_urls))
+    ):
         raise MessageValidationException(
             "Один или несколько файлов недоступны для отправки."
         )

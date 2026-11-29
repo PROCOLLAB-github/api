@@ -20,7 +20,7 @@ async function request(user, path, expected, options = {}) {
 async function upload(name) {
   const body = new FormData();
   body.set('file', new Blob([png], { type: 'image/png' }), name);
-  const response = await request(sender, '/files/?preserve_original=true', 201, { method: 'POST', body });
+  const response = await request(sender, '/files/?purpose=chat', 201, { method: 'POST', body });
   return (await response.json()).url;
 }
 
@@ -59,12 +59,8 @@ let author;
 let viewer;
 try {
   const urls = [await upload('direct-qa-first.png'), await upload('direct-qa-second.png')];
-  const storageResponses = await Promise.all(urls.map((url) =>
-    fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(10000) })
-  ));
-  const nonPrivate = storageResponses.filter(({ status }) => ![401, 403, 404].includes(status)).length;
-  console.log(`Selectel direct access: ${storageResponses.map(({ status }) => status).join(', ')}`);
-  await Promise.all(storageResponses.map(({ body }) => body?.cancel()));
+  assert.ok(urls.every(url => /^chat-upload:[0-9a-f]{32}$/.test(url)),
+    'Chat upload must only return an opaque reference');
   author = await socket(sender);
   viewer = await socket(recipient);
   const original = payload(`Проверка ${marker}`, urls);
@@ -96,7 +92,7 @@ try {
   });
   await writeFile(`${path}.api-selected`, String(first.id), { mode: 0o600 });
   console.log(JSON.stringify({ selected: first.id, images: first.files.length, idempotent: true, report: 204 }));
-  assert.equal(nonPrivate, 0, 'Selectel privacy check requires a denied or missing response');
+
 } finally {
   author?.close();
   viewer?.close();

@@ -8,7 +8,7 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from chats.models import ProgramChannel, ProjectChat
+from chats.models import DirectChat, ProgramChannel, ProjectChat
 from chats.exceptions import MessageValidationException
 from chats.notifications import should_notify
 from chats.services.messages import create_project_message
@@ -80,6 +80,50 @@ class ChatNotificationTests(TestCase):
                     self.assertTrue(
                         should_notify(self.member, model, chat_id, **decision)
                     )
+
+    def test_chat_sound_preference_is_personal(self):
+        url = reverse("chats:chat-sound-settings")
+        self.assertEqual(self.api.get(url, secure=True).json(), {"sound_enabled": True})
+        response = self.api.put(url, {"sound_enabled": False}, format="json", secure=True)
+        self.assertEqual(response.json(), {"sound_enabled": False})
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.get(url, secure=True).json(), {"sound_enabled": True})
+        self.api.force_authenticate(self.member)
+        self.assertEqual(self.api.get(url, secure=True).json(), {"sound_enabled": False})
+
+    def test_direct_mute_is_scoped_to_the_conversation_and_the_request_user(self):
+        chat = DirectChat.get_chat(self.member, self.manager)
+        url = reverse("chats:direct-chat-notification-settings", args=[chat.pk])
+        self.assertEqual(
+            self.api.put(
+                url, {"mode": "mentions"}, format="json", secure=True
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.api.put(url, {"mode": "muted"}, format="json", secure=True).json(),
+            {
+                "mode": "muted",
+                "muted_until": None,
+            },
+        )
+        self.assertFalse(
+            should_notify(
+                self.member,
+                DirectChat,
+                chat.pk,
+                author_id=self.manager.pk,
+                mentioned_user_ids=[],
+            )
+        )
+        self.api.force_authenticate(self.manager)
+        self.assertEqual(self.api.get(url, secure=True).json()["mode"], "all")
+        self.api.force_authenticate(self.outsider)
+        self.assertEqual(self.api.get(url, secure=True).status_code, 404)
+        self.assertEqual(
+            self.api.put(url, {"mode": "all"}, format="json", secure=True).status_code,
+            404,
+        )
 
     def test_admin_sends_mentions_and_uses_same_personal_preference(self):
         self.client.force_login(self.manager)

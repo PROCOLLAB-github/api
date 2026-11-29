@@ -13,6 +13,7 @@ from chats.models import DirectChat, ProgramChannel, ProjectChat
 from chats.notification_views import (
     ChatMentionRecipientsView,
     ChatNotificationSettingsView,
+    ChatSoundSettingsView,
 )
 from chats.serializers import (
     DirectChatMessageListSerializer,
@@ -38,6 +39,12 @@ from chats.views import (
 app_name = "chats"
 
 urlpatterns = [
+    path("sound-settings/", ChatSoundSettingsView.as_view(), name="chat-sound-settings"),
+    path(
+        "directs/<slug:id>/notification-settings/",
+        ChatNotificationSettingsView.as_view(chat_model=DirectChat),
+        name="direct-chat-notification-settings",
+    ),
     path(
         "directs/<slug:id>/draft/",
         ChatDraftView.as_view(chat_model=DirectChat),
