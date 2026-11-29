@@ -9,6 +9,7 @@ from django.db.models import QuerySet
 from django.shortcuts import redirect
 
 from chats.attachments import ATTACHMENT_IN_USE, used_by_visible_chat_message
+from chats.models import FileToMessage
 from files.chat_storage import PrivateChatStorage, is_private_chat_upload
 from files.exceptions import SelectelDeleteError
 from files.service import CDN, SelectelSwiftStorage
@@ -161,7 +162,11 @@ class UserFileAdmin(admin.ModelAdmin):
         return None
 
     def get_queryset(self, request) -> QuerySet[UserFile]:
-        qs = super().get_queryset(request).filter(file_to_message__isnull=True)
+        qs = (
+            super()
+            .get_queryset(request)
+            .exclude(pk__in=FileToMessage.objects.values("file_id"))
+        )
         if request.user.groups.filter(name="Руководитель программы").exists():
             return qs.filter(user=request.user)
         return qs

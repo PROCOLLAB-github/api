@@ -131,7 +131,6 @@ class ChatAttachmentDownloadTests(TestCase):
             self.assertEqual(response["Content-Type"], "application/octet-stream")
             self.assertIn("no-store", response["Cache-Control"])
             self.assertEqual(b"".join(response.streaming_content), contents)
-            response.close()
             self.assertEqual(
                 self.api.head(download, secure=True)["Content-Length"], str(len(contents))
             )
