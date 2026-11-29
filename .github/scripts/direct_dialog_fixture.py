@@ -77,6 +77,9 @@ if action == "prepare-storage":
         )
     )
 elif action == "prepare":
+    legacy_chat_attachments = FileToMessage.objects.exclude(
+        file__link__startswith=KEY_PREFIX
+    ).count()
     with transaction.atomic():
         accounts = []
         for email, name in zip(emails, ("Илья", "Мария"), strict=True):
@@ -104,9 +107,7 @@ elif action == "prepare":
                 "origin": "https://dev.procollab.ru",
                 "chat": chat.pk,
                 "accounts": accounts,
-                "legacy_chat_attachments": FileToMessage.objects.exclude(
-                    file_id__startswith=KEY_PREFIX
-                ).count(),
+                "legacy_chat_attachments": legacy_chat_attachments,
             }
         )
     )
