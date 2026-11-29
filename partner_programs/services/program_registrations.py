@@ -14,11 +14,18 @@ ACCOUNT_SECRET_KEYS = {
 }
 
 
+def can_administer_registrations(user):
+    return (user.is_staff or user.is_superuser) and (
+        user.has_perm("partner_programs.view_partnerprogramuserprofile")
+        or user.has_perm("partner_programs.change_partnerprogramuserprofile")
+    )
+
+
 def registration_programs_for(user):
     programs = PartnerProgram.objects.all()
     if not user.is_authenticated or not user.is_active:
         return programs.none()
-    if user.is_staff or user.is_superuser:
+    if can_administer_registrations(user):
         if user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
             return programs.filter(Q(managers=user) | Q(experts__user=user)).distinct()
         return programs

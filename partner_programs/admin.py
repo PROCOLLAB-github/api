@@ -41,6 +41,7 @@ from partner_programs.forms import (
 from partner_programs.services.case_fields import case_field_has_values
 from partner_programs.services.program_registrations import (
     SCOPED_ADMIN_GROUP,
+    can_administer_registrations,
     registration_answer_rows,
     registration_participant_name,
     registration_programs_for,
@@ -666,10 +667,9 @@ class PartnerProgramAdmin(admin.ModelAdmin):
             extra_context = {}
         if object_id:
             extra_context["object_id"] = int(object_id)
-            can_view_profiles = request.user.has_perm(
-                "partner_programs.view_partnerprogramuserprofile"
-            ) or request.user.has_perm("partner_programs.change_partnerprogramuserprofile")
-            if can_view_profiles and registration_programs_for(request.user).filter(pk=object_id).exists():
+            if can_administer_registrations(request.user) and registration_programs_for(
+                request.user
+            ).filter(pk=object_id).exists():
                 participants_url = reverse(
                     "admin:partner_programs_partnerprogramuserprofile_changelist"
                 )

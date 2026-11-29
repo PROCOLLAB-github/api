@@ -106,11 +106,12 @@ class ProgramParticipantRegistrationsTests(TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.data["answers"], expected)
 
-    def test_participant_expert_and_other_manager_cannot_read(self):
+    def test_participant_expert_other_manager_and_staff_without_permission_cannot_read(self):
         expert = create_rate_expert(program=self.program)
         other_manager = create_user(is_active=True, password=None)
+        unprivileged_staff = create_user(is_staff=True, is_active=True, password=None)
         self.foreign_program.managers.add(other_manager)
-        for user in (self.participant, expert, other_manager, None):
+        for user in (self.participant, expert, other_manager, unprivileged_staff, None):
             with self.subTest(user=user):
                 self.api.force_authenticate(user)
                 for url in (self.list_url(), self.answers_url()):
