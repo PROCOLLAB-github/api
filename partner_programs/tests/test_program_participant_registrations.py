@@ -1,5 +1,3 @@
-from unittest.mock import patch
-
 from django.contrib.auth.models import Group, Permission
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -153,8 +151,16 @@ class ProgramParticipantRegistrationsTests(TestCase):
         self.assertEqual(self.api.get(self.answers_url()).status_code, 200)
         self.assertEqual(self.api.get(self.answers_url(self.foreign, self.foreign_program)).status_code, 403)
 
+        managed = create_partner_program()
+        managed.managers.add(scoped)
+        managed_registration = create_program_member(managed, data={"team": "Назначенный организатор"})
+        self.assertEqual(self.api.get(self.answers_url(managed_registration, managed)).status_code, 200)
+
         admin = Client()
         admin.force_login(scoped)
-        self.assertContains(admin.get(self.admin_url(self.registration)), "Название команды")
+        answer_page = admin.get(self.admin_url(self.registration))
+        self.assertContains(answer_page, "Название команды")
+        self.assertNotContains(answer_page, "legacy-account-secret-marker")
+        self.assertContains(admin.get(self.admin_url(managed_registration)), "Назначенный организатор")
         response = admin.get(self.admin_url(self.foreign))
         self.assertNotContains(response, "Чужой ответ", status_code=302)

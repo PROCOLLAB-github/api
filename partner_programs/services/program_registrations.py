@@ -20,7 +20,7 @@ def registration_programs_for(user):
         return programs.none()
     if user.is_staff or user.is_superuser:
         if user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
-            return programs.filter(experts__user=user)
+            return programs.filter(Q(managers=user) | Q(experts__user=user)).distinct()
         return programs
     return programs.filter(managers=user)
 
