@@ -9,7 +9,8 @@ from django.contrib import admin
 from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest
-from django.urls import path
+from django.template.loader import render_to_string
+from django.urls import path, reverse
 from django.utils import timezone
 
 from core.utils import XlsxFileToExport, build_xlsx_download_response
@@ -38,6 +39,14 @@ from partner_programs.forms import (
     ProgramFieldValueInlineFormSet,
 )
 from partner_programs.services.case_fields import case_field_has_values
+from partner_programs.services.program_registrations import (
+    SCOPED_ADMIN_GROUP,
+    registration_answer_rows,
+    registration_participant_name,
+    registration_programs_for,
+    registration_queryset,
+    search_registrations,
+)
 
 
 def register_nextgen_admin(model):
@@ -657,6 +666,16 @@ class PartnerProgramAdmin(admin.ModelAdmin):
             extra_context = {}
         if object_id:
             extra_context["object_id"] = int(object_id)
+            can_view_profiles = request.user.has_perm(
+                "partner_programs.view_partnerprogramuserprofile"
+            ) or request.user.has_perm("partner_programs.change_partnerprogramuserprofile")
+            if can_view_profiles and registration_programs_for(request.user).filter(pk=object_id).exists():
+                participants_url = reverse(
+                    "admin:partner_programs_partnerprogramuserprofile_changelist"
+                )
+                extra_context["program_participants_url"] = (
+                    f"{participants_url}?partner_program__id__exact={int(object_id)}"
+                )
 
         res = super(PartnerProgramAdmin, self).changeform_view(
             request, object_id, extra_context=extra_context
@@ -744,15 +763,16 @@ class PartnerProgramAdmin(admin.ModelAdmin):
 class PartnerProgramUserProfileAdmin(admin.ModelAdmin):
     list_display = (
         "id",
-        "user",
+        "participant_name",
+        "participant_email",
         "partner_program",
-        "datetime_created",
+        "registered_at",
     )
     list_display_links = (
         "id",
-        "user",
+        "participant_name",
         "partner_program",
-        "datetime_created",
+        "registered_at",
     )
     list_filter = ("partner_program",)
     raw_id_fields = (
@@ -760,14 +780,78 @@ class PartnerProgramUserProfileAdmin(admin.ModelAdmin):
         "project",
         "partner_program",
     )
-    search_fields = ("user__first_name", "user__last_name", "partner_program_data")
+    search_fields = ("user__first_name", "user__last_name", "user__email")
+    search_help_text = "Поиск по имени или почте участника."
     date_hierarchy = "datetime_created"
+    ordering = ("-datetime_created", "-pk")
+
+    def get_queryset(self, request):
+        return (
+            registration_queryset()
+            .filter(partner_program__in=registration_programs_for(request.user))
+            .select_related("partner_program")
+            .defer("partner_program_data", "partner_program__data_schema")
+            .order_by(*self.get_ordering(request))
+        )
+
+    def get_search_results(self, request, queryset, search_term):
+        search = search_term.strip()
+        matches = search_registrations(queryset, search)
+        if search:
+            matches |= queryset.filter(partner_program_data__icontains=search)
+        return matches, False
+
+    def get_readonly_fields(self, request, obj=None):
+        return ("registration_answers",) if obj is not None else ()
+
+    def get_fields(self, request, obj=None):
+        fields = super().get_fields(request, obj)
+        if obj is None:
+            return fields
+        fields = [field for field in fields if field != "registration_answers"]
+        if "partner_program_data" in fields:
+            index = fields.index("partner_program_data")
+            if not self.has_change_permission(request, obj):
+                fields.pop(index)
+            fields.insert(index, "registration_answers")
+        else:
+            fields.append("registration_answers")
+        return fields
 
     def get_form(self, request, obj=None, **kwargs):
         """`partner_program` field is optional in admin panel (bc is nullable)."""
         form = super().get_form(request, obj, **kwargs)
-        form.base_fields["project"].required = False
+        if "project" in form.base_fields:
+            form.base_fields["project"].required = False
+        if request.user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
+            program_field = form.base_fields.get("partner_program")
+            if program_field is not None:
+                program_field.queryset = registration_programs_for(request.user)
         return form
+
+    def formfield_for_dbfield(self, db_field, request, **kwargs):
+        if db_field.name == "partner_program_data":
+            kwargs["label"] = "Исходные данные анкеты"
+        return super().formfield_for_dbfield(db_field, request, **kwargs)
+
+    @admin.display(description="Участник", ordering="user__first_name")
+    def participant_name(self, obj):
+        return registration_participant_name(obj)
+
+    @admin.display(description="Почта", ordering="user__email", empty_value="—")
+    def participant_email(self, obj):
+        return obj.user.email if obj.user_id else None
+
+    @admin.display(description="Дата регистрации", ordering="datetime_created")
+    def registered_at(self, obj):
+        return obj.datetime_created
+
+    @admin.display(description="Ответы анкеты")
+    def registration_answers(self, obj):
+        return render_to_string(
+            "partner_programs/admin/participant_answers.html",
+            {"answers": registration_answer_rows(obj)},
+        )
 
 
 @admin.register(PartnerProgramMaterial)
