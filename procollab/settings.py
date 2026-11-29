@@ -369,6 +369,8 @@ SELECTEL_SWIFT_URL = (
     f"https://api.selcdn.ru/v1/SEL_{SELECTEL_ACCOUNT_ID}/{SELECTEL_CONTAINER_NAME}/"
 )
 
+CHAT_PRIVATE_UPLOAD_ROOT = config("CHAT_PRIVATE_UPLOAD_ROOT", default="")
+
 LOGURU_LOGGING = {
     "rotation": "300 MB",
     "compression": "zip",

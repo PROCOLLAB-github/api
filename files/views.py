@@ -7,6 +7,7 @@ from rest_framework.response import Response
 
 from chats.attachments import ATTACHMENT_IN_USE, used_by_visible_chat_message
 from files.exceptions import SelectelDeleteError, SelectelUploadError
+from files.chat_storage import PrivateChatStorage, is_private_chat_upload
 from files.service import CDN, SelectelSwiftStorage, create_user_upload
 from files.models import UserFile
 from files.serializers import UserFileSerializer
@@ -18,6 +19,7 @@ class FileView(generics.GenericAPIView):
     queryset = UserFile.objects.all()
 
     cdn = CDN(storage=SelectelSwiftStorage())
+    chat_cdn = CDN(storage=PrivateChatStorage())
 
     @transaction.atomic
     def post(self, request):
@@ -46,12 +48,13 @@ class FileView(generics.GenericAPIView):
                 },
                 status=400,
             )
+        chat_upload = request.query_params.get("purpose") == "chat"
         try:
             upload = create_user_upload(
-                self.cdn,
+                self.chat_cdn if chat_upload else self.cdn,
                 request.FILES["file"],
                 request.user,
-                preserve_original=original == "true",
+                preserve_original=chat_upload or original == "true",
             )
         except (requests.RequestException, SelectelUploadError, KeyError):
             return Response(
@@ -75,7 +78,10 @@ class FileView(generics.GenericAPIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        instance = get_object_or_404(self.get_queryset().select_for_update(), link=link)
+        uploads = self.get_queryset().select_for_update()
+        if is_private_chat_upload(link):
+            uploads = uploads.filter(user=request.user)
+        instance = get_object_or_404(uploads, link=link)
         if instance.user != request.user:
             return Response(status=status.HTTP_403_FORBIDDEN)
         from partner_programs.solution_files import protect_solution_file
@@ -91,7 +97,9 @@ class FileView(generics.GenericAPIView):
                 status=status.HTTP_409_CONFLICT,
             )
         try:
-            self.cdn.delete(instance.link)
+            (self.chat_cdn if is_private_chat_upload(instance.link) else self.cdn).delete(
+                instance.link
+            )
         except SelectelDeleteError as error:
             return Response(
                 {"code": "file_delete_failed", "detail": str(error)},

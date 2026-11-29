@@ -531,6 +531,11 @@ class ChatDraft(models.Model):
         ]
 
 
+class ChatSoundPreference(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, primary_key=True)
+    sound_enabled = models.BooleanField("Звук сообщений", default=True)
+
+
 class ChatNotificationPreference(models.Model):
     class Mode(models.TextChoices):
         ALL = "all", "Все сообщения"
@@ -539,6 +544,7 @@ class ChatNotificationPreference(models.Model):
         MUTED = "muted", "Отключены до включения"
 
     user = models.ForeignKey(User, on_delete=models.CASCADE)
+    direct_chat = models.ForeignKey(DirectChat, on_delete=models.CASCADE, null=True)
     project_chat = models.ForeignKey(ProjectChat, on_delete=models.CASCADE, null=True)
     program_channel = models.ForeignKey(
         ProgramChannel, on_delete=models.CASCADE, null=True
@@ -550,8 +556,21 @@ class ChatNotificationPreference(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    models.Q(project_chat__isnull=False, program_channel__isnull=True)
-                    | models.Q(project_chat__isnull=True, program_channel__isnull=False)
+                    models.Q(
+                        direct_chat__isnull=False,
+                        project_chat__isnull=True,
+                        program_channel__isnull=True,
+                    )
+                    | models.Q(
+                        direct_chat__isnull=True,
+                        project_chat__isnull=False,
+                        program_channel__isnull=True,
+                    )
+                    | models.Q(
+                        direct_chat__isnull=True,
+                        project_chat__isnull=True,
+                        program_channel__isnull=False,
+                    )
                 ),
                 name="chat_notification_has_one_chat",
             ),
@@ -561,6 +580,9 @@ class ChatNotificationPreference(models.Model):
                     | (~models.Q(mode="mute_8h") & models.Q(muted_until__isnull=True))
                 ),
                 name="chat_notification_mute_has_expiry",
+            ),
+            models.UniqueConstraint(
+                fields=["user", "direct_chat"], name="unique_direct_notification_user"
             ),
             models.UniqueConstraint(
                 fields=["user", "project_chat"],

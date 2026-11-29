@@ -57,6 +57,7 @@ async function run() {
       }
       fs.writeFileSync(fixturePath, JSON.stringify(fixture), { mode: 0o600 });
       console.log(`Prepared two synthetic dev accounts on ${sha}`);
+      console.log(`Legacy chat attachments outside the private volume: ${fixture.legacy_chat_attachments}`);
     } else if (action === 'prepare-storage') {
       const { create_status, head_status, private: isPrivate } = JSON.parse(stdout.trim().split('\n').at(-1));
       console.log(`Dedicated DEV container: create=${create_status}, head=${head_status}, private=${isPrivate}`);

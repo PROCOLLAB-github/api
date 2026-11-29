@@ -5,6 +5,7 @@ from django.http import Http404, HttpResponse, StreamingHttpResponse
 from django.utils.http import content_disposition_header
 
 from files.exceptions import SelectelUploadError
+from files.chat_storage import KEY_PREFIX, is_private_chat_upload, private_chat_storage
 from files.service import SelectelSwiftStorage, is_storage_url
 
 
@@ -18,24 +19,27 @@ def download_filename(file):
 
 
 class DownloadBody:
-    def __init__(self, upstream):
-        self.upstream = upstream
-        self.chunks = upstream.iter_content(chunk_size=64 * 1024)
+    def __init__(self, resource, chunks):
+        self.resource = resource
+        self.chunks = chunks
 
     def __iter__(self):
-        return iter(self.chunks)
+        return iter(self.chunks())
 
     async def iter_async(self):
         # Django buffers synchronous iterators under ASGI. Pull one chunk at a time.
         next_chunk = sync_to_async(next, thread_sensitive=False)
-        while (chunk := await next_chunk(self.chunks, None)) is not None:
+        chunks = iter(self.chunks())
+        while (chunk := await next_chunk(chunks, None)) is not None:
             yield chunk
 
     def close(self):
-        self.upstream.close()
+        self.resource.close()
 
 
 def download_stored_file(request, file):
+    if is_private_chat_upload(file.link):
+        return download_private_chat_file(request, file)
     if not is_storage_url(file.link):
         raise Http404("Вложение недоступно.")
     try:
@@ -58,28 +62,49 @@ def download_stored_file(request, file):
             raise Http404("Файл не найден в хранилище.")
         return storage_unavailable()
 
+    length = upstream.headers.get("Content-Length", "")
+    if (
+        not length.isascii()
+        or not length.isdecimal()
+        or upstream.headers.get("Content-Encoding")
+    ):
+        length = None
+    return attachment_response(
+        request,
+        file,
+        DownloadBody(upstream, lambda: upstream.iter_content(chunk_size=64 * 1024)),
+        length,
+    )
+
+
+def download_private_chat_file(request, file):
+    try:
+        stream = private_chat_storage().open(file.link.removeprefix(KEY_PREFIX), "rb")
+    except FileNotFoundError as error:
+        raise Http404("Файл не найден в хранилище.") from error
+    except OSError:
+        return storage_unavailable()
+    body = DownloadBody(stream, lambda: iter(lambda: stream.read(64 * 1024), b""))
+    return attachment_response(request, file, body, file.size)
+
+
+def attachment_response(request, file, body, length):
     raw_request = getattr(request, "_request", request)
     content_type = "application/octet-stream"
     if raw_request.method == "HEAD":
-        upstream.close()
+        body.close()
         response = HttpResponse(content_type=content_type)
     else:
-        body = DownloadBody(upstream)
         if isinstance(raw_request, ASGIRequest):
             body = AsyncDownloadBody(body)
         response = StreamingHttpResponse(body, content_type=content_type)
     response["Content-Disposition"] = content_disposition_header(
         as_attachment=True, filename=download_filename(file)
     )
+    if length is not None:
+        response["Content-Length"] = length
     response["Cache-Control"] = "private, no-store"
     response["X-Content-Type-Options"] = "nosniff"
-    length = upstream.headers.get("Content-Length", "")
-    if (
-        length.isascii()
-        and length.isdecimal()
-        and not upstream.headers.get("Content-Encoding")
-    ):
-        response["Content-Length"] = length
     return response
 
 

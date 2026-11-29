@@ -9,10 +9,12 @@ services:
     restart: unless-stopped
     volumes:
       - ./log:/procollab/log
+      - chat-uploads:/procollab/private-chat-files
     env_file:
       - .env
     environment:
       HOST: 0.0.0.0
+      CHAT_PRIVATE_UPLOAD_ROOT: /procollab/private-chat-files
       EXPERT_WORKSPACE_FRONTEND_URL: https://dev.procollab.ru
       PROGRAM_SOLUTIONS_ENABLED: ${PROGRAM_SOLUTIONS_ENABLED:-false}
       PROJECT_DEFAULT_PACK_URL: https://dev.procollab.ru/assets/project-defaults
@@ -46,3 +48,4 @@ services:
       - ./log:/procollab/log
 volumes:
   redis-data:
+  chat-uploads:

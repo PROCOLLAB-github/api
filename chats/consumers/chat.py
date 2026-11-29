@@ -271,6 +271,18 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             )
             if not self.user or not await check_access(self.user, direct_chat_id):
                 return
+            if event["type"] == EventType.NEW_MESSAGE:
+                content = event["content"]
+                notify = not content.get("is_replay") and await database_sync_to_async(
+                    should_notify
+                )(
+                    self.user,
+                    DirectChat,
+                    direct_chat_id,
+                    author_id=content["message"]["author"]["id"],
+                    mentioned_user_ids=[],
+                )
+                event = {**event, "content": {**content, "notify": notify}}
         chat_id = event.get("_project_chat_id")
         if chat_id is not None:
             if not self.user or not await can_access_project_chat(self.user, chat_id):

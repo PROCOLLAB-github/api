@@ -7,10 +7,11 @@ from chats.exceptions import MessageValidationException
 from chats.models import ProgramChannel, ProgramChannelMessage, ProgramChannelRead
 from chats.permissions import accessible_chats, can_publish_in_program_channel
 from chats.serializers import ProgramChannelMessageSerializer
-from chats.services.messages import _create_message
+from chats.services.messages import MAX_MESSAGE_ATTACHMENTS, _create_message
+from files.chat_storage import is_private_chat_upload
 from files.service import is_storage_url
 
-MAX_CHANNEL_ATTACHMENTS = 20
+MAX_CHANNEL_ATTACHMENTS = MAX_MESSAGE_ATTACHMENTS
 
 
 def channel_unread_messages(user_id):
@@ -54,7 +55,7 @@ def publish_channel_message(
         raise MessageValidationException("Публикации доступны менеджерам программы.")
     if len(file_urls) > MAX_CHANNEL_ATTACHMENTS:
         raise MessageValidationException("К публикации можно прикрепить до 20 файлов.")
-    if not all(is_storage_url(url) for url in file_urls):
+    if not all(is_private_chat_upload(url) or is_storage_url(url) for url in file_urls):
         raise MessageValidationException(
             "Один или несколько файлов недоступны для отправки."
         )

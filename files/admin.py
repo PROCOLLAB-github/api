@@ -9,6 +9,7 @@ from django.db.models import QuerySet
 from django.shortcuts import redirect
 
 from chats.attachments import ATTACHMENT_IN_USE, used_by_visible_chat_message
+from files.chat_storage import PrivateChatStorage, is_private_chat_upload
 from files.exceptions import SelectelDeleteError
 from files.service import CDN, SelectelSwiftStorage
 from files.models import UserFile
@@ -71,6 +72,10 @@ class UserFileAdmin(admin.ModelAdmin):
     ordering = ("-datetime_uploaded",)
 
     cdn = CDN(storage=SelectelSwiftStorage())
+    chat_cdn = CDN(storage=PrivateChatStorage())
+
+    def delete_upload(self, link):
+        (self.chat_cdn if is_private_chat_upload(link) else self.cdn).delete(link)
 
     @admin.display(empty_value="Empty filename")
     def filename(self, obj):
@@ -114,7 +119,7 @@ class UserFileAdmin(admin.ModelAdmin):
         obj = UserFile.objects.select_for_update().get(pk=obj.pk)
         if error := file_deletion_error(obj):
             raise PermissionDenied(error)
-        self.cdn.delete(obj.link)
+        self.delete_upload(obj.link)
         obj.delete()
 
     @transaction.atomic
@@ -126,7 +131,7 @@ class UserFileAdmin(admin.ModelAdmin):
         deleted = []
         for obj in rows:
             try:
-                self.cdn.delete(obj.link)
+                self.delete_upload(obj.link)
             except SelectelDeleteError:
                 continue
             deleted.append(obj)
@@ -156,7 +161,7 @@ class UserFileAdmin(admin.ModelAdmin):
         return None
 
     def get_queryset(self, request) -> QuerySet[UserFile]:
-        qs = super().get_queryset(request)
+        qs = super().get_queryset(request).filter(file_to_message__isnull=True)
         if request.user.groups.filter(name="Руководитель программы").exists():
             return qs.filter(user=request.user)
         return qs

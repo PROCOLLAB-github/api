@@ -97,10 +97,11 @@ class ProjectChatList(ListAPIView):
         )
 
 
+@method_decorator(never_cache, name="dispatch")
 class ProjectChatDetail(RetrieveAPIView):
     queryset = ProjectChat.objects.all()
     serializer_class = ProjectChatDetailSerializer
-    permission_classes = [IsProjectChatMember]
+    permission_classes = [IsAuthenticated, IsProjectChatMember]
 
     def get_queryset(self):
         return with_project_chat_unreads(

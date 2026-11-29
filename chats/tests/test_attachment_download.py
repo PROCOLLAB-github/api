@@ -1,10 +1,11 @@
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import requests
 from channels.testing import HttpCommunicator, WebsocketCommunicator
 from django.contrib.auth import get_user_model
-from django.contrib.admin import AdminSite
+from django.contrib.admin import AdminSite, site
 from django.core.exceptions import PermissionDenied
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import transaction
@@ -23,6 +24,7 @@ from rest_framework.test import APIClient
 from rest_framework_simplejwt.tokens import AccessToken
 
 from chats.models import DirectChat, DirectChatMessage, FileToMessage, ProjectChatMessage
+from chats.services.messages import create_direct_message
 from chats.tests.constants import TEST_USER1, TEST_USER2, TEST_USER3
 from chats.tests.test_project_reads import create_project_chat
 from files.downloads import download_stored_file
@@ -98,6 +100,69 @@ class ChatAttachmentDownloadTests(TestCase):
             "chats:" + kind + "-chat-attachment-download",
             args=[chat_id or message.chat_id, message.pk, attachment.download_id],
         )
+
+    def test_private_upload_is_only_served_to_chat_members(self):
+        contents = b"synthetic chat contents"
+        with (
+            TemporaryDirectory() as upload_root,
+            self.settings(CHAT_PRIVATE_UPLOAD_ROOT=upload_root),
+        ):
+            self.api.force_authenticate(self.author)
+            upload = self.api.post(
+                "/files/?purpose=chat",
+                {"file": SimpleUploadedFile("заметка.txt", contents)},
+                secure=True,
+            )
+            self.assertEqual(upload.status_code, 201)
+            key = upload.json()["url"]
+            self.assertRegex(key, r"^chat-upload:[0-9a-f]{32}$")
+            message, _ = create_direct_message(
+                author=self.author, other_user=self.member, text="", file_urls=[key]
+            )
+            download = message["files"][0]["link"]
+            self.assertNotIn(key, download)
+            self.api.force_authenticate(self.outsider)
+            self.assertEqual(self.api.get(download, secure=True).status_code, 404)
+            self.api.force_authenticate(user=None)
+            self.assertEqual(self.api.get(download, secure=True).status_code, 401)
+            self.api.force_authenticate(self.member)
+            response = self.api.get(download, secure=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Content-Type"], "application/octet-stream")
+            self.assertIn("no-store", response["Cache-Control"])
+            self.assertEqual(b"".join(response.streaming_content), contents)
+            response.close()
+            self.assertEqual(
+                self.api.head(download, secure=True)["Content-Length"], str(len(contents))
+            )
+
+    def test_private_upload_does_not_fall_back_to_public_storage(self):
+        self.api.force_authenticate(self.author)
+        with (
+            self.settings(CHAT_PRIVATE_UPLOAD_ROOT=""),
+            patch("files.views.FileView.cdn.upload") as public_upload,
+        ):
+            response = self.api.post(
+                "/files/?purpose=chat",
+                {"file": SimpleUploadedFile("a.txt", b"content")},
+                secure=True,
+            )
+        self.assertEqual(response.status_code, 502)
+        public_upload.assert_not_called()
+
+    def test_admin_message_lists_respect_chat_membership(self):
+        self.client.force_login(self.outsider)
+        for message in (self.direct_message, self.project_message):
+            model_admin = site.get_model_admin(type(message))
+            request = RequestFactory().get("/admin/")
+            request.user = self.outsider
+            self.assertFalse(
+                model_admin.get_queryset(request).filter(pk=message.pk).exists()
+            )
+            request.user = self.member
+            self.assertTrue(
+                model_admin.get_queryset(request).filter(pk=message.pk).exists()
+            )
 
     def test_history_and_file_list_return_the_same_protected_link(self):
         self.authenticate_member()
