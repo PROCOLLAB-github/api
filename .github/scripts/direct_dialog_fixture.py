@@ -20,11 +20,11 @@ from rest_framework_simplejwt.tokens import AccessToken, RefreshToken  # noqa: E
 
 from chats.models import DirectChat, DirectChatSpamReport, FileToMessage  # noqa: E402
 from files.models import UserFile  # noqa: E402
-from files.chat_storage import (
+from files.chat_storage import (  # noqa: E402
     KEY_PREFIX,
     PrivateChatStorage,
     is_private_chat_upload,
-)  # noqa: E402
+)
 from files.exceptions import SelectelDeleteError  # noqa: E402
 from files.service import SelectelSwiftStorage, is_storage_url  # noqa: E402
 
