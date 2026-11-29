@@ -19,7 +19,6 @@ const message = `Фотографии на проверку ${sample}`;
 const singleText = `Одна фотография ${sample}`;
 const laterText = `Более новое сообщение ${sample}`;
 const retryText = `Сообщение после повтора ${sample}`;
-const actionsLabel = 'Действия с сообщением';
 const reportLabel = 'Пожаловаться на спам';
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true, executablePath: process.env.DIRECT_DIALOG_CHROME });
@@ -155,7 +154,18 @@ try {
 
   const selected = messageRow(mobilePage, message);
   const id = (await selected.getAttribute('id')).replace('direct-message-', '');
-  await selected.getByRole('button', { name: actionsLabel, exact: true }).click();
+  const selectedText = selected.getByText(message, { exact: true });
+  await selectedText.scrollIntoViewIfNeeded();
+  const target = await selectedText.boundingBox();
+  assert.ok(target);
+  const touch = await mobile.newCDPSession(mobilePage);
+  await touch.send('Input.dispatchTouchEvent', {
+    type: 'touchStart',
+    touchPoints: [{ x: target.x + target.width / 2, y: target.y + target.height / 2 }],
+  });
+  await new Promise(resolve => setTimeout(resolve, 650));
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await touch.detach();
   await mobilePage.getByText(reportLabel, { exact: true }).click();
   const confirmation = mobilePage.getByRole('dialog');
   await confirmation.getByText(message, { exact: true }).waitFor();
@@ -174,7 +184,7 @@ try {
   await composer.fill(retryText);
   await desktopPage.locator('input[type=file]').setInputFiles({ name: 'retry.png', mimeType: 'image/png', buffer: png });
   await desktopPage.getByRole('button', { name: 'Отправить', exact: true }).click();
-  await mobilePage.getByText(retryText, { exact: true }).waitFor({ timeout: 15000 });
+  await messageRow(mobilePage, retryText).waitFor({ timeout: 15000 });
   const retry = desktopPage.getByRole('button', { name: 'Повторить', exact: true });
   const confirmed = messageRow(desktopPage, retryText);
   await retry.or(confirmed).first().waitFor({ timeout: 25000 });
@@ -187,7 +197,7 @@ try {
   assert.equal(replayObserved, true);
   assert.ok(retryAttempts >= 2);
   for (const page of [desktopPage, mobilePage]) {
-    assert.equal(await page.getByText(retryText, { exact: true }).count(), 1);
+    assert.equal(await messageRow(page, retryText).count(), 1);
   }
   console.log('Chrome desktop/mobile: lost ACK and deduplicated retry of an attachment.');
 } finally {
