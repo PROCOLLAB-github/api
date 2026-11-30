@@ -1,35 +1,161 @@
-name: Production Docker disk inspection
+name: Production Docker cache recovery
 on:
   workflow_dispatch:
 permissions:
   contents: read
+  packages: read
+concurrency:
+  group: prod-participant-disk-20261201
+  cancel-in-progress: false
 jobs:
-  inspect:
+  recover:
     if: github.ref == 'refs/heads/ops/prod-participant-disk-20261201'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Inspect disk and Docker storage read-only
+      - name: Authenticate immutable registry lookups
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify the candidate images can be restored by digest
+        id: manifests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          available=()
+          while read -r tag digest; do
+            if timeout 25 docker manifest inspect "ghcr.io/procollab-github/api@$digest" >/dev/null 2>&1; then
+              available+=("$tag")
+              printf 'REMOTE_MANIFEST_AVAILABLE=%s\n' "$tag"
+            else
+              printf 'SKIP_UNVERIFIED_MANIFEST=%s\n' "$tag"
+            fi
+          done <<'CANDIDATES'
+          news-hotfix-9075dc9 sha256:a16327ac4cf29f844130a1320562cd625e7a480eb00d59fb24f85b201bc54284
+          news-hotfix-migration-70766a1 sha256:94b9ead70360e83642ecb73d8a8af9f8e5bbce307e396d0542a7f1bff939802b
+          modal-ack-prod-20260825 sha256:ad1750656156115d314d059c6a03a3f097eb08bed841f182294b4b8d2692045a
+          prod-5af826b sha256:cef8aebaf005aaf6a25545f8dd4c6ec2cf3d18146e87d7aac72660716b5f328e
+          prod-7b406f6 sha256:c1f0fd6c5591a8da6485e832d88b132260d0233ffa6ea6a36b0fb5d6ed7e29b5
+          prod-696f0a0 sha256:b9f823fd03b86b4e676211777b74ff252cae9e3e576402f2267f0081b1a672b6
+          prod-907ced2 sha256:b91fbe26839ac66664a62f9a9741421d195f600092358eff4e6d8a9ddf85b3a7
+          prod-b47be5b sha256:b4c1718176f63e9ab7230d98c3f1a0e36c506f3fceede1de3be4f1295fb172e4
+          prod-4c49f59 sha256:3fe0e348f9744bd75fcbb49fa239d1be28e4ba008b1fb989fad0f63389681237
+          prod-20260920-program-notifications-0727c4d sha256:9429e5510ce8d13ef78f62b40fbe9465d039501d6925917437c2cb565e0797e8
+          prod-20260923-project-activity-d38dac2 sha256:163226527347000dc463af63c4993cd6828df50b7589ad31095ecaedde9a92f7
+          24fb95169b59eea08ee3bd2e755010cd4d232211 sha256:581499b954047d062094562293e1513149d72081bc09b0a7ec27974b76624876
+          1b2087787a1554733768a1984da12b0070c1ee05 sha256:3f684e19cf4b2c6d911b1bed713a93937c15ea95b9e4c844e43eb5f2dde7130d
+          2fbc7225d41d59602cc1f870dc66707e2d028420 sha256:4236f7ee814c2a89eb235ee142683b6523c7702521e947547084e56647691449
+          7b2918ed3d4914e50a5a5fc684706044ba7f5c06 sha256:1cd5dcb94e5df2dbcc5b9fa811fdd6aa0e95cf28464831622c95df3a1e424749
+          e54545ed3b9e57589f2bb08ebf23d66154a3c570 sha256:654ad954e2f45d9e0b277129e4333224d59f87ddae715f4cc7daa23bb024f1a2
+          CANDIDATES
+          test "${#available[@]}" -gt 0
+          printf 'available=%s\n' "${available[*]}" >> "$GITHUB_OUTPUT"
+      - name: Evict only unused, recoverable cache entries
         uses: garygrossgarten/github-action-ssh@release
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           password: ${{ secrets.SERVER_PASSWORD }}
           command: |
-            bash -se <<'PROD_DISK_INSPECTION'
+            bash -se <<'DISK_RECOVERY'
             set -Eeuo pipefail
-            docker_root=$(docker info --format '{{.DockerRootDir}}')
-            df -h / "$docker_root"
-            df -i "$docker_root"
-            docker system df
-            docker image ls -a --no-trunc --digests --format '{{.ID}} {{.Repository}} {{.Tag}} {{.Digest}} {{.Size}}' | sed -n '1,100p'
-            printf 'CONTAINER_REFERENCES\n'
-            docker ps -aq --no-trunc | xargs -r docker inspect --format '{{.Image}} {{.Config.Image}} {{.State.Status}}'
-            printf 'DOCKER_LOG_TOTAL_BYTES\n'
-            if [ "$(id -u)" -eq 0 ]; then
-              find "$docker_root/containers" -maxdepth 2 -type f -name '*-json.log' -printf '%s\n'
-            else
-              sudo -n find "$docker_root/containers" -maxdepth 2 -type f -name '*-json.log' -printf '%s\n'
-            fi | awk '{sum += $1} END {print sum+0}'
-            journalctl --disk-usage
-            PROD_DISK_INSPECTION
+            test '${{ github.run_attempt }}' = 1
+            python3 - '${{ steps.manifests.outputs.available }}' <<'CACHE'
+            import json
+            import shutil
+            import subprocess
+            import sys
+            from pathlib import Path
+
+            def docker(*args):
+                return subprocess.check_output(['docker', *args], text=True).strip()
+
+            def containers():
+                return [
+                    docker('inspect', '-f', '{{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}}', identifier)
+                    for identifier in docker('ps', '-aq', '--no-trunc').splitlines()
+                ]
+
+            repository = 'ghcr.io/procollab-github/api'
+            current = repository + ':prod-feed-categories-370dd40fc41d'
+            older_rollback = repository + ':prod-project-leader-1cc0ffb'
+            base_images = {
+                current: 'sha256:cb5a1e10c5567b3c4201c330d91e90f98ccfa4935cac2b716c693eca0d43d682',
+                older_rollback: 'sha256:2904fea68af727f63f7e436e5bff5215675e1704d4357b30ee6b6bec29c4fb10',
+            }
+            for tag, identifier in base_images.items():
+                assert docker('image', 'inspect', '-f', '{{.Id}}', tag) == identifier
+            for service in ('web', 'celerys'):
+                identifier = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=prod',
+                                   '--filter', 'label=com.docker.compose.service=' + service)
+                assert identifier and '\n' not in identifier
+                assert docker('inspect', '-f', '{{.Config.Image}}', identifier) == current
+            protected = set(base_images.values())
+            backup_root = Path('/var/backups/procollab-prod-analytics-cover')
+            if backup_root.is_dir() and not backup_root.is_symlink():
+                for kind in ('web.json', 'celerys.json', 'web-after.json', 'celerys-after.json'):
+                    for report in backup_root.glob('*/' + kind):
+                        if not report.is_symlink() and not report.parent.is_symlink() and report.stat().st_size < 8192:
+                            protected.add(json.loads(report.read_text())['image_id'])
+            candidates = [
+                ('sha256:b916ab4aa7f5e3956ee5115218dc071cdd8229e335c38a1b1e5481cce5c35147', 'news-hotfix-9075dc9', 'sha256:a16327ac4cf29f844130a1320562cd625e7a480eb00d59fb24f85b201bc54284'),
+                ('sha256:a7d171edaf25be9efd7d9ee9606565e438f34cf1a4b63831ea6a95311d9cc346', 'news-hotfix-migration-70766a1', 'sha256:94b9ead70360e83642ecb73d8a8af9f8e5bbce307e396d0542a7f1bff939802b'),
+                ('sha256:e58f565859d3d9f2e455145c1a4531e1aeafd59e4e1475d4ca0edc46afb6b03f', 'modal-ack-prod-20260825', 'sha256:ad1750656156115d314d059c6a03a3f097eb08bed841f182294b4b8d2692045a'),
+                ('sha256:4212a4b2112283ac453469d263d9cad547ee328c43ddadb23365a0f8d1088788', 'prod-5af826b', 'sha256:cef8aebaf005aaf6a25545f8dd4c6ec2cf3d18146e87d7aac72660716b5f328e'),
+                ('sha256:46a2789a816f9461f53a9174010e5163177c34ed4494d2453d089bf31fb3822e', 'prod-7b406f6', 'sha256:c1f0fd6c5591a8da6485e832d88b132260d0233ffa6ea6a36b0fb5d6ed7e29b5'),
+                ('sha256:5b3dd2a1a6c0a9e3456ec0029a96eee63494f405ce3c5a6952b1821df9e5a008', 'prod-696f0a0', 'sha256:b9f823fd03b86b4e676211777b74ff252cae9e3e576402f2267f0081b1a672b6'),
+                ('sha256:5c24c5e6e0aefe63961a8537405e90504508496b8f8880a963e6d6b63cff9b8a', 'prod-907ced2', 'sha256:b91fbe26839ac66664a62f9a9741421d195f600092358eff4e6d8a9ddf85b3a7'),
+                ('sha256:176197e11e139b8c6885e1878b53be30c6758ce29d44aaa3f4cac0fe3ac87211', 'prod-b47be5b', 'sha256:b4c1718176f63e9ab7230d98c3f1a0e36c506f3fceede1de3be4f1295fb172e4'),
+                ('sha256:cb943f9ad69bdd571f3b3d5191c0dc311e90a4ec7b0daab1c963e170f03403b0', 'prod-4c49f59', 'sha256:3fe0e348f9744bd75fcbb49fa239d1be28e4ba008b1fb989fad0f63389681237'),
+                ('sha256:2a1497148a451b405ee631e99b955079a697cc6b914a309aa76b87722917d21c', 'prod-20260920-program-notifications-0727c4d', 'sha256:9429e5510ce8d13ef78f62b40fbe9465d039501d6925917437c2cb565e0797e8'),
+                ('sha256:a29e863218657f73e4d041b239bcaa4fb6554378aa21493b2d63c0efd1504dc2', 'prod-20260923-project-activity-d38dac2', 'sha256:163226527347000dc463af63c4993cd6828df50b7589ad31095ecaedde9a92f7'),
+                ('sha256:5d319f8333f3a45e5cdd38297b71cfafbcdfdc644b38d0ae785fd8f968aa7134', '24fb95169b59eea08ee3bd2e755010cd4d232211', 'sha256:581499b954047d062094562293e1513149d72081bc09b0a7ec27974b76624876'),
+                ('sha256:b800a6002aaa6fb5deee2feab939101e425376fa83a5be994bd35d70dafa7695', '1b2087787a1554733768a1984da12b0070c1ee05', 'sha256:3f684e19cf4b2c6d911b1bed713a93937c15ea95b9e4c844e43eb5f2dde7130d'),
+                ('sha256:c732cd9dbcad16c7b29f1d2d2176fbbe47891c184a725316e26a54909d2c2557', '2fbc7225d41d59602cc1f870dc66707e2d028420', 'sha256:4236f7ee814c2a89eb235ee142683b6523c7702521e947547084e56647691449'),
+                ('sha256:d843ea47fc83f33b9b0216f155745f5f9cbe97101623e15de9ea22b45f167fe5', '7b2918ed3d4914e50a5a5fc684706044ba7f5c06', 'sha256:1cd5dcb94e5df2dbcc5b9fa811fdd6aa0e95cf28464831622c95df3a1e424749'),
+                ('sha256:ea2a1671d48d137cd708f73ee49b6e53e3c39efaa2e33e843271c582cb030ad7', 'e54545ed3b9e57589f2bb08ebf23d66154a3c570', 'sha256:654ad954e2f45d9e0b277129e4333224d59f87ddae715f4cc7daa23bb024f1a2'),
+            ]
+            verified = set(sys.argv[1].split())
+            docker_root = docker('info', '--format', '{{.DockerRootDir}}')
+            target = 3 * 1024**3
+            started = shutil.disk_usage(docker_root).free
+            print(f'PROD_FREE_BEFORE_BYTES={started}', flush=True)
+            before_containers = containers()
+            before_volumes = docker('volume', 'ls', '--format', '{{.Driver}} {{.Name}}')
+            used = {description.split()[1] for description in before_containers}
+            removed = 0
+
+            for identifier, tag, digest in candidates:
+                if shutil.disk_usage(docker_root).free >= target:
+                    break
+                if tag not in verified or identifier in protected or identifier in used:
+                    continue
+                image = repository + ':' + tag
+                if docker('image', 'inspect', '-f', '{{.Id}}', image) != identifier:
+                    continue
+                if json.loads(docker('image', 'inspect', '-f', '{{json .RepoTags}}', image)) != [image]:
+                    continue
+                if repository + '@' + digest not in json.loads(docker('image', 'inspect', '-f', '{{json .RepoDigests}}', image)):
+                    continue
+                if docker('ps', '-aq', '--filter', 'ancestor=' + identifier):
+                    continue
+                result = subprocess.run(['docker', 'image', 'rm', '--no-prune', image], capture_output=True, text=True)
+                if result.returncode:
+                    print(f'CACHE_ENTRY_RETAINED={tag}', flush=True)
+                    continue
+                removed += 1
+                print(f'RECOVERABLE_CACHE_EVICTED={tag}', flush=True)
+
+            assert containers() == before_containers
+            assert docker('volume', 'ls', '--format', '{{.Driver}} {{.Name}}') == before_volumes
+            for tag, identifier in base_images.items():
+                assert docker('image', 'inspect', '-f', '{{.Id}}', tag) == identifier
+            available = shutil.disk_usage(docker_root).free
+            print(f'PROD_FREE_AFTER_BYTES={available}', flush=True)
+            print(f'PROD_CACHE_ENTRIES_EVICTED={removed}', flush=True)
+            print('PROD_SERVICES_VOLUMES_AND_ROLLBACK_PRESERVED=true', flush=True)
+            assert available >= target, 'Insufficient space after recoverable cache eviction'
+            CACHE
+            DISK_RECOVERY
