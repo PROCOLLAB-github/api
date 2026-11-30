@@ -1,7 +1,6 @@
 name: Production Docker disk inspection
 on:
-  push:
-    branches: [ops/prod-participant-disk-20261201]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
