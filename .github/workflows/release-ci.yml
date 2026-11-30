@@ -1,8 +1,7 @@
 name: Production registration answers verification
 
 on:
-  push:
-    branches: [ops/prod-participant-answers-verify-20261201]
+  workflow_dispatch:
 
 permissions:
   contents: read
