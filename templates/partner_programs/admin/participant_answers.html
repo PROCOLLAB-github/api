@@ -1,0 +1,10 @@
+{% if answers %}
+    <dl>
+        {% for answer in answers %}
+            <dt><strong>{{ answer.label|default:answer.key|default:"Ответ анкеты" }}</strong></dt>
+            <dd style="margin-inline-start: 0; white-space: pre-wrap; overflow-wrap: anywhere;">{{ answer.text }}</dd>
+        {% endfor %}
+    </dl>
+{% else %}
+    <p>Ответов анкеты нет.</p>
+{% endif %}

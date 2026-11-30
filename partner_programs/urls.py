@@ -16,6 +16,10 @@ from partner_programs.manager_overview_views import (
     ManagedProgramListView,
     ManagerProgramOverviewView,
 )
+from partner_programs.participant_registration_views import (
+    ProgramParticipantAnswersView,
+    ProgramParticipantListView,
+)
 from partner_programs.project_analytics_views import (
     ProjectAnalyticsAPIView,
     ProjectAnalyticsAssignmentsAPIView,
@@ -71,6 +75,16 @@ urlpatterns = [
         name="analytics-widget",
     ),
     path("", PartnerProgramList.as_view()),
+    path(
+        "<int:program_id>/management/participants/",
+        ProgramParticipantListView.as_view(),
+        name="management-participants",
+    ),
+    path(
+        "<int:program_id>/management/participants/<int:registration_id>/answers/",
+        ProgramParticipantAnswersView.as_view(),
+        name="management-participant-answers",
+    ),
     path(
         "<int:program_id>/project-analytics/",
         ProjectAnalyticsAPIView.as_view(),

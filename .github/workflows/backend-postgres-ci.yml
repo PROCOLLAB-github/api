@@ -111,6 +111,7 @@ jobs:
         run: |
           poetry run python manage.py test \
             procollab.tests.test_nextgen_surface \
+            partner_programs.tests.test_program_participant_registrations \
             notifications.tests.test_surface_quarantine \
             notifications.tests.test_notifications_api \
             --verbosity 2
