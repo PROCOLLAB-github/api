@@ -36,21 +36,23 @@ ACTIVITY_DAYS = 30
 
 
 def _participant_profiles(program_id):
-    links = PartnerProgramProject.objects.filter(
-        partner_program_id=program_id,
-        project__leader_id=OuterRef("user_id"),
-    )
+    links = PartnerProgramProject.objects.filter(partner_program_id=program_id).order_by()
+    collaborators = Collaborator.objects.filter(
+        project__program_links__partner_program_id=program_id,
+    ).order_by()
+    memberships = {
+        "is_leader": links.values("project__leader_id"),
+        "is_submitted_leader": links.filter(submitted=True).values("project__leader_id"),
+        "is_collaborator": collaborators.values("user_id"),
+    }
+    # Uncorrelated membership queries let PostgreSQL reuse the program's user sets.
     return PartnerProgramUserProfile.objects.filter(
         partner_program_id=program_id
     ).annotate(
-        is_leader=Exists(links),
-        is_submitted_leader=Exists(links.filter(submitted=True)),
-        is_collaborator=Exists(
-            Collaborator.objects.filter(
-                user_id=OuterRef("user_id"),
-                project__program_links__partner_program_id=program_id,
-            )
-        ),
+        **{
+            flag: Case(When(user_id__in=users, then=Value(True)), default=Value(False))
+            for flag, users in memberships.items()
+        }
     )
 
 
