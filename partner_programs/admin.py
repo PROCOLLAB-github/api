@@ -35,6 +35,11 @@ from partner_programs.participant_export_admin import (
     participant_export_page,
     participant_export_status,
 )
+from partner_programs.program_projects_admin import (
+    program_project_page,
+    program_projects_for_admin,
+    program_projects_page,
+)
 from partner_programs.services import prepare_project_scores_export_data
 from partner_programs.forms import (
     ProgramFieldInlineFormSet,
@@ -642,6 +647,16 @@ class PartnerProgramAdmin(admin.ModelAdmin):
         default_urls = super(PartnerProgramAdmin, self).get_urls()
         custom_urls = [
             path(
+                "program-projects/<int:object_id>/",
+                self.admin_site.admin_view(program_projects_page),
+                name="program_projects_page",
+            ),
+            path(
+                "program-projects/<int:object_id>/<int:link_id>/",
+                self.admin_site.admin_view(program_project_page),
+                name="program_project_page",
+            ),
+            path(
                 "participant-export/<int:object_id>/",
                 self.admin_site.admin_view(participant_export_page),
                 name="participant_export_page",
@@ -686,6 +701,8 @@ class PartnerProgramAdmin(admin.ModelAdmin):
             extra_context = {}
         if object_id:
             extra_context["object_id"] = int(object_id)
+            if program_projects_for_admin(request.user).filter(pk=object_id).exists():
+                extra_context["program_projects_url"] = reverse("admin:program_projects_page", args=[object_id])
             if can_administer_registrations(request.user) and registration_programs_for(
                 request.user
             ).filter(pk=object_id).exists():

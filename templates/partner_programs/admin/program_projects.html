@@ -1,0 +1,66 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/changelists.css' %}">
+{% endblock %}
+
+{% block content %}
+  <h2>{{ program.name }}</h2>
+  <form method="get">
+    {{ form.non_field_errors }}
+    <p>{{ form.search.errors }}{{ form.search.label_tag }} {{ form.search }}</p>
+    {% if cases_configured or form.case.errors %}
+      <p>{{ form.case.errors }}{{ form.case.label_tag }} {{ form.case }}</p>
+    {% endif %}
+    {% if program.is_competitive or form.submission.errors %}
+      <p>{{ form.submission.errors }}{{ form.submission.label_tag }} {{ form.submission }}</p>
+    {% endif %}
+    <p>
+      <input type="submit" class="default" value="Найти проекты">
+      <a href="{% url 'admin:program_projects_page' program.pk %}">Сбросить фильтры</a>
+    </p>
+  </form>
+
+  {% if page %}
+    <div class="results">
+      <table id="result_list">
+        <thead>
+          <tr>
+            <th scope="col">Проект</th>
+            {% if cases_configured %}<th scope="col">Кейс</th>{% endif %}
+            {% if program.is_competitive %}<th scope="col">Сдача решения</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in results %}
+            <tr>
+              <th scope="row">
+                <a href="{% url 'admin:program_project_page' program.pk row.program_project_id %}?{% if paging_query %}{{ paging_query }}&amp;{% endif %}page={{ page.number }}">
+                  {{ row.project.name|default:"Проект без названия" }}
+                </a>
+              </th>
+              {% if cases_configured %}<td>{{ row.case.name|default:"Без выбранного кейса" }}</td>{% endif %}
+              {% if program.is_competitive %}
+                <td>{% if row.submitted %}Сдано{% else %}Не сдано{% endif %}</td>
+              {% endif %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <nav class="paginator" aria-label="Страницы проектов">
+      {% if page.has_previous %}
+        <a href="?{% if paging_query %}{{ paging_query }}&amp;{% endif %}page={{ page.previous_page_number }}">Назад</a>
+      {% endif %}
+      {{ page.start_index }}–{{ page.end_index }} из {{ page.paginator.count }}
+      {% if page.has_next %}
+        <a href="?{% if paging_query %}{{ paging_query }}&amp;{% endif %}page={{ page.next_page_number }}">Далее</a>
+      {% endif %}
+    </nav>
+  {% elif not form.errors %}
+    {% if paging_query %}<p>По выбранным фильтрам проекты не найдены.</p>
+    {% else %}<p>У программы пока нет проектов.</p>{% endif %}
+  {% endif %}
+{% endblock %}
