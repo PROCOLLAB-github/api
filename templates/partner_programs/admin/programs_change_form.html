@@ -9,6 +9,7 @@
     {% if program_projects_url %}
         <li><a href="{{ program_projects_url }}">Проекты программы</a></li>
     {% endif %}
+    {% include "partner_programs/admin/program_evaluation_links.html" %}
 {% endblock %}
 
 {% block submit_buttons_bottom %}

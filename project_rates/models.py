@@ -1,6 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from .constants import VERBOSE_TYPES
 
 from partner_programs.models import PartnerProgram, PartnerProgramProject
@@ -74,21 +74,28 @@ class ProjectScore(models.Model):
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="scores")
 
     value = models.CharField(
-        verbose_name="Значение", max_length=50, null=True, blank=True
+        verbose_name="Значение", max_length=1000, null=True, blank=True
     )
 
     def __str__(self):
         return f"ProjectScore<{self.id}> - {self.criteria.name}"
 
     def save(self, *args, **kwargs):
-        data_to_validate = {
-            "criteria_type": self.criteria.type,
-            "value": self.value,
-            "criteria_min_value": self.criteria.min_value,
-            "criteria_max_value": self.criteria.max_value,
-        }
-        ProjectScoreValidator.validate(**data_to_validate)
-        super().save(*args, **kwargs)
+        from .criteria_policy import mark_locked
+
+        with transaction.atomic():
+            program = PartnerProgram.objects.select_for_update().get(
+                pk=self.criteria.partner_program_id
+            )
+            criterion = Criteria.objects.get(pk=self.criteria_id, partner_program=program)
+            ProjectScoreValidator.validate(
+                criteria_type=criterion.type,
+                value=self.value,
+                criteria_min_value=criterion.min_value,
+                criteria_max_value=criterion.max_value,
+            )
+            super().save(*args, **kwargs)
+            mark_locked(program)
 
     class Meta:
         verbose_name = "Оценка проекта"
@@ -140,15 +147,36 @@ class ProjectExpertAssignment(models.Model):
     def clean(self):
         errors = {}
 
-        if self.expert_id and self.partner_program_id and not self.expert.programs.filter(
-            id=self.partner_program_id
-        ).exists():
+        if self.pk:
+            previous = (
+                type(self).objects.select_related("expert").filter(pk=self.pk).first()
+            )
+            identity = (self.partner_program_id, self.project_id, self.expert_id)
+            if previous and identity != (
+                previous.partner_program_id,
+                previous.project_id,
+                previous.expert_id,
+            ):
+                if previous.has_scores():
+                    raise ValidationError(
+                        "Нельзя изменить назначение с сохранённой оценкой."
+                    )
+
+        if (
+            self.expert_id
+            and self.partner_program_id
+            and not self.expert.programs.filter(id=self.partner_program_id).exists()
+        ):
             errors["expert"] = "Эксперт не состоит в указанной программе."
 
-        if self.project_id and self.partner_program_id and not PartnerProgramProject.objects.filter(
-            partner_program_id=self.partner_program_id,
-            project_id=self.project_id,
-        ).exists():
+        if (
+            self.project_id
+            and self.partner_program_id
+            and not PartnerProgramProject.objects.filter(
+                partner_program_id=self.partner_program_id,
+                project_id=self.project_id,
+            ).exists()
+        ):
             errors["project"] = "Проект не привязан к указанной программе."
 
         if self.partner_program_id and self.project_id:
@@ -179,3 +207,68 @@ class ProjectExpertAssignment(models.Model):
                 "Нельзя удалить назначение: эксперт уже оценил этот проект."
             )
         return super().delete(*args, **kwargs)
+
+
+class ExpertCaseScope(models.Model):
+    """Program-specific eligibility; no row means all current and future cases."""
+
+    partner_program = models.ForeignKey(
+        PartnerProgram, on_delete=models.CASCADE, related_name="expert_case_scopes"
+    )
+    expert = models.ForeignKey(
+        "users.Expert", on_delete=models.CASCADE, related_name="case_scopes"
+    )
+    all_cases = models.BooleanField(default=True)
+    case_names = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["partner_program", "expert"],
+                name="unique_program_expert_case_scope",
+            )
+        ]
+
+
+class ExpertInvitation(models.Model):
+    """Email invitation; only a digest of the bearer credential is stored."""
+
+    partner_program = models.ForeignKey(
+        PartnerProgram, on_delete=models.CASCADE, related_name="expert_invitations"
+    )
+    email = models.EmailField()
+    all_cases = models.BooleanField(default=True)
+    case_names = models.JSONField(default=list, blank=True)
+    token_digest = models.CharField(max_length=64, unique=True)
+    status = models.CharField(
+        max_length=12,
+        default="pending",
+        choices=[(v, v) for v in ("pending", "accepted", "revoked")],
+    )
+    delivery_status = models.CharField(
+        max_length=12,
+        default="queued",
+        choices=[(v, v) for v in ("queued", "sent", "failed")],
+    )
+    invited_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, related_name="sent_expert_invitations"
+    )
+    accepted_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="accepted_expert_invitations",
+    )
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["partner_program", "email"],
+                condition=models.Q(status="pending"),
+                name="unique_pending_expert_program_email",
+            )
+        ]
+        indexes = [models.Index(fields=["email", "status"])]

@@ -108,6 +108,14 @@ class PartnerProgram(models.Model):
             "Если включено, проекты для оценки доступны только назначенным экспертам"
         ),
     )
+    evaluation_criteria_locked_at = models.DateTimeField(null=True, editable=False)
+    evaluation_criteria_version = models.PositiveIntegerField(default=0, editable=False)
+    required_evaluators = models.PositiveIntegerField(
+        blank=True,
+        null=True,
+        editable=False,
+        verbose_name="Обязательное число оценщиков на проект",
+    )
     data_schema = models.JSONField(
         verbose_name="Схема данных в формате JSON",
         help_text="Ключи - имена полей, значения - тип поля ввода",
@@ -1073,9 +1081,24 @@ class EvaluationScore(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        self._capture_criterion_snapshot()
-        self.full_clean()
-        return super().save(*args, **kwargs)
+        from project_rates.criteria_policy import mark_locked
+        from project_rates.models import Criteria
+
+        if not self.criterion_id:
+            self.full_clean()
+        with transaction.atomic():
+            program = PartnerProgram.objects.select_for_update().get(
+                pk=self.criterion.partner_program_id
+            )
+            if self._state.adding:
+                self.criterion = Criteria.objects.get(
+                    pk=self.criterion_id, partner_program=program
+                )
+            self._capture_criterion_snapshot()
+            self.full_clean()
+            result = super().save(*args, **kwargs)
+            mark_locked(program)
+            return result
 
     class Meta:
         verbose_name = "Оценка по критерию"

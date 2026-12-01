@@ -1,0 +1,92 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock %}
+
+{% block content %}
+  <p><a href="{{ program_url }}">Настройки программы</a></p>
+  <h2>{{ program.name }}</h2>
+  {% if errors %}
+    <ul class="errorlist" role="alert">
+      {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+
+  {% if locked %}
+    <p>Оценки по критериям уже сохранены. Критерии доступны только для просмотра.</p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Название</th>
+          <th scope="col">Описание</th>
+          <th scope="col">Тип критерия</th>
+          <th scope="col">Минимум</th>
+          <th scope="col">Максимум</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for entry in entries %}
+          <tr>
+            <th scope="row">{{ entry.criterion.name }}</th>
+            <td>{{ entry.criterion.description|default:"—"|linebreaksbr }}</td>
+            <td>{{ entry.type_label }}</td>
+            <td>{{ entry.criterion.min_value|default_if_none:"—" }}</td>
+            <td>{{ entry.criterion.max_value|default_if_none:"—" }}</td>
+          </tr>
+        {% empty %}
+          <tr><td colspan="5">Критерии отсутствуют.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>Критерии можно менять до первой сохранённой оценки. Минимум и максимум задаются для баллов.</p>
+    {% for entry in entries %}
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+        <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+        <input type="hidden" name="expected_version" value="{{ expected_version|stringformat:'d' }}">
+        <input type="hidden" name="criterion_id" value="{{ entry.criterion.id|stringformat:'d' }}">
+        <fieldset class="module aligned">
+          <h2>{{ entry.criterion.name }}</h2>
+          {{ entry.form.non_field_errors }}
+          {% for field in entry.form %}
+            <div class="form-row">
+              {{ field.errors }}
+              <div class="flex-container">{{ field.label_tag }} {{ field }}</div>
+            </div>
+          {% endfor %}
+          {% if entry.criterion.type == 'float' %}
+            <p class="help">Дробный критерий можно оставить без изменений, заменить другим типом или удалить.</p>
+          {% endif %}
+          <div class="submit-row">
+            <button type="submit" name="action" value="save">Сохранить критерий</button>
+            <button type="submit" name="action" value="delete" formnovalidate>Удалить критерий</button>
+          </div>
+        </fieldset>
+      </form>
+    {% endfor %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="expected_updated_at" value="{{ expected_updated_at }}">
+      <input type="hidden" name="expected_revision" value="{{ expected_revision }}">
+      <input type="hidden" name="expected_version" value="{{ expected_version|stringformat:'d' }}">
+      <fieldset class="module aligned">
+        <h2>Новый критерий</h2>
+        {{ add_form.non_field_errors }}
+        {% for field in add_form %}
+          <div class="form-row">
+            {{ field.errors }}
+            <div class="flex-container">{{ field.label_tag }} {{ field }}</div>
+          </div>
+        {% endfor %}
+        <div class="submit-row">
+          <button type="submit" name="action" value="save">Добавить критерий</button>
+        </div>
+      </fieldset>
+    </form>
+  {% endif %}
+{% endblock %}

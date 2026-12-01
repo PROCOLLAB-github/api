@@ -36,7 +36,7 @@ from users.models import (
 )
 from users.social_links import SocialLinksField, get_social_links, update_social_links
 from users.utils import normalize_user_phone
-from users.validators import specialization_exists_validator
+from users.validators import specialization_exists_validator, user_birthday_validator
 
 
 class MemberStatisticsSerializer(serializers.Serializer):
@@ -468,6 +468,8 @@ class UserProgramsSerializer(serializers.ModelSerializer):
 class UserDetailSerializer(
     serializers.ModelSerializer[CustomUser], SkillsWriteSerializerMixin
 ):
+    birthday = serializers.DateField(allow_null=True, validators=[user_birthday_validator])
+    has_evaluation_access = serializers.SerializerMethodField()
     verification_notice_acknowledged_at = serializers.DateTimeField(read_only=True)
     profile_fill_prompt_acknowledged_at = serializers.DateTimeField(read_only=True)
     member = MemberSerializer(required=False)
@@ -488,6 +490,24 @@ class UserDetailSerializer(
         write_only=True, validators=[specialization_exists_validator]
     )
     dataset_migration_applied = serializers.BooleanField(read_only=True)
+
+    def validate_birthday(self, value):
+        if value is None and (not self.instance or self.instance.birthday is not None):
+            raise ValidationError("Дата рождения обязательна.")
+        return value
+
+    def get_has_evaluation_access(self, user):
+        from project_rates.program_experts import evaluation_programs
+        from project_rates.workspace import pending_expert_invitations
+
+        viewer = getattr(self.context.get("request"), "user", None)
+        return bool(
+            viewer and viewer.pk == user.pk and user.is_active
+            and (
+                evaluation_programs(user).exists()
+                or pending_expert_invitations(user.email).exists()
+            )
+        )
 
     def get_projects(self, user: CustomUser):
         return UserProjectsSerializer(
@@ -547,6 +567,7 @@ class UserDetailSerializer(
         fields = [
             "id",
             "user_type",
+            "has_evaluation_access",
             "email",
             "first_name",
             "last_name",
@@ -826,6 +847,7 @@ class UserChatSerializer(serializers.ModelSerializer[CustomUser]):
 class UserListSerializer(
     serializers.ModelSerializer[CustomUser], SkillsWriteSerializerMixin
 ):
+    birthday = serializers.DateField(validators=[user_birthday_validator])
     email = serializers.EmailField(
         validators=[
             UniqueValidator(

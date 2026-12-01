@@ -7,6 +7,13 @@ from loguru import logger
 from core.log.utils import InterceptHandler
 
 
+def _request_path_for_log(request):
+    prefix = "/evaluation/invitations/"
+    if request.path.startswith(prefix):
+        return prefix + "[приглашение]/"
+    return request.get_full_path()
+
+
 def _add_logger_handler(path: str, level: str) -> None:
     """
     Attach loguru handler, falling back to synchronous mode if multiprocessing
@@ -32,8 +39,14 @@ class CustomLoguruMiddleware:
 
     def __call__(self, request):
         response = self.get_response(request)
-        logger.info(f"{request.method} {request.get_full_path()}")
+        logger.info(f"{request.method} {_request_path_for_log(request)}")
         return response
 
     def process_exception(self, request, exception):
-        logger.warning(f"{exception} http_path={request.get_full_path()}")
+        path = _request_path_for_log(request)
+        error = (
+            type(exception).__name__
+            if request.path.startswith("/evaluation/invitations/")
+            else exception
+        )
+        logger.warning(f"{error} http_path={path}")

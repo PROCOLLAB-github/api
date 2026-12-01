@@ -109,6 +109,7 @@ class CustomUser(AbstractUser):
         validators=[URLValidator(message="Введите корректный URL")],
     )
     birthday = models.DateField(
+        null=True,
         validators=[user_birthday_validator],
     )
     about_me = models.TextField(null=True, blank=True)

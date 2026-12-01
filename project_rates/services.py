@@ -1,14 +1,18 @@
+from math import isfinite
+
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q, QuerySet
 from django.utils import timezone
 
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from partner_programs.models import PartnerProgram, PartnerProgramProject
 from partner_programs.serializers import ProgramProjectFilterRequestSerializer
 from partner_programs.utils import filter_program_projects_by_field_name
-from projects.models import Project
+from projects.models import Collaborator, Project
+from project_rates.criteria_policy import CriteriaConflict, mark_locked, revision
 from project_rates.models import Criteria, ProjectExpertAssignment, ProjectScore
+from project_rates.project_scoring import project_scoring_blocker
 from project_rates.serializers import ProjectScoreCreateSerializer
 from users.models import Expert
 from vacancy.mapping import ProjectRatedParams, MessageTypeEnum
@@ -50,6 +54,7 @@ def get_projects_for_rate_queryset(
     program: PartnerProgram,
     user,
     field_filters: dict,
+    assigned_only: bool = False,
 ) -> QuerySet[Project]:
     filters_serializer = ProgramProjectFilterRequestSerializer(
         data={"filters": field_filters}
@@ -75,7 +80,7 @@ def get_projects_for_rate_queryset(
     )
 
     projects_qs = Project.objects.filter(draft=False, id__in=project_ids)
-    if program.is_distributed_evaluation:
+    if program.is_distributed_evaluation or assigned_only:
         projects_qs = projects_qs.filter(
             expert_assignments__partner_program=program,
             expert_assignments__expert__user=user,
@@ -95,20 +100,26 @@ def get_projects_for_rate_queryset(
 
 
 def submit_project_scores(*, user, project_id: int, data) -> None:
-    rating_data, criteria_ids, program = _prepare_project_score_data(
-        user=user,
-        project_id=project_id,
-        data=data,
-    )
-
-    serializer = ProjectScoreCreateSerializer(
-        data=rating_data,
-        criteria_to_get=criteria_ids,
-        many=True,
-    )
-    serializer.is_valid(raise_exception=True)
-
+    versioned = isinstance(data, dict)
+    expected = data.get("expected_revision") if versioned else None
+    scores = data.get("scores") if versioned else data
+    if not isinstance(scores, list) or not all(isinstance(item, dict) for item in scores):
+        raise ValidationError("Передайте оценки по критериям.")
+    if versioned and (not isinstance(expected, str) or len(expected) != 64):
+        raise ValidationError("Обновите форму, чтобы получить текущие критерии.")
     with transaction.atomic():
+        rating_data, criteria_ids, program, link = _prepare_project_score_data(
+            user=user, project_id=project_id, data=scores, versioned=versioned
+        )
+        if versioned and expected != revision(program):
+            raise CriteriaConflict(
+                "stale_criteria", "Форма изменилась. Обновите критерии."
+            )
+
+        serializer = ProjectScoreCreateSerializer(
+            data=rating_data, criteria_to_get=criteria_ids, many=True
+        )
+        serializer.is_valid(raise_exception=True)
         _ensure_evaluation_deadline_open(program)
 
         scores_qs = ProjectScore.objects.filter(
@@ -117,10 +128,29 @@ def submit_project_scores(*, user, project_id: int, data) -> None:
         )
         user_has_scores = scores_qs.filter(user_id=user.id).exists()
 
+        rated_count = 0
         if program.max_project_rates:
-            distinct_raters = scores_qs.values("user_id").distinct().count()
-            if not user_has_scores and distinct_raters >= program.max_project_rates:
+            rated_count = scores_qs.values("user_id").distinct().count()
+            if not user_has_scores and rated_count >= program.max_project_rates:
                 raise MaxProjectRatesReached(program.max_project_rates)
+
+        if versioned:
+            criteria = list(program.criterias.order_by("pk"))
+            blocker = project_scoring_blocker(
+                program,
+                now=timezone.now(),
+                has_criteria=bool(criteria),
+                submitted=link.submitted,
+                own_team=link.project.leader_id == user.pk
+                or Collaborator.objects.filter(
+                    project_id=project_id, user_id=user.pk
+                ).exists(),
+                rated_count=rated_count,
+                has_own_scores=user_has_scores,
+            )
+            if blocker:
+                raise ValidationError(blocker)
+            _validate_full_score(criteria, serializer.validated_data)
 
         ProjectScore.objects.bulk_create(
             [ProjectScore(**item) for item in serializer.validated_data],
@@ -128,9 +158,17 @@ def submit_project_scores(*, user, project_id: int, data) -> None:
             update_fields=["value"],
             unique_fields=["criteria", "user", "project"],
         )
+        mark_locked(program)
+        if versioned:
 
-    project = Project.objects.select_related("leader").get(id=project_id)
-    _send_project_rated_email(project=project, program=program)
+            def notify_project_leader():
+                _send_project_rated_email(project=link.project, program=program)
+
+            transaction.on_commit(notify_project_leader, robust=True)
+
+    if not versioned:
+        project = Project.objects.select_related("leader").get(id=project_id)
+        _send_project_rated_email(project=project, program=program)
 
 
 def _ensure_evaluation_deadline_open(program: PartnerProgram) -> None:
@@ -140,10 +178,10 @@ def _ensure_evaluation_deadline_open(program: PartnerProgram) -> None:
 
 
 def _prepare_project_score_data(
-    *, user, project_id: int, data
-) -> tuple[list, list, PartnerProgram]:
+    *, user, project_id: int, data, versioned=False
+) -> tuple[list, list, PartnerProgram, PartnerProgramProject]:
     rating_data = [dict(criterion) for criterion in data]
-    criteria_ids = [criterion["criterion_id"] for criterion in rating_data]
+    criteria_ids = [criterion.get("criterion_id") for criterion in rating_data]
 
     criteria_qs = Criteria.objects.filter(id__in=criteria_ids).select_related(
         "partner_program"
@@ -152,35 +190,66 @@ def _prepare_project_score_data(
         "partner_program_id", flat=True
     ).distinct()
     if not criteria_qs.exists():
+        if versioned:
+            raise CriteriaConflict(
+                "stale_criteria", "Форма изменилась. Обновите критерии."
+            )
         raise ValueError("Criteria not found")
     if partner_program_ids.count() != 1:
         raise ValueError("All criteria must belong to the same program")
 
-    program = criteria_qs.first().partner_program
-    Expert.objects.get(user__id=user.id, programs=program)
+    program = PartnerProgram.objects.select_for_update().get(
+        pk=partner_program_ids.first()
+    )
+    if (
+        not user.is_active
+        or not Expert.objects.filter(user=user, programs=program).exists()
+    ):
+        if versioned:
+            raise PermissionDenied("У вас нет доступа к оцениванию этой программы.")
+        raise Expert.DoesNotExist
 
     for criterion in rating_data:
         criterion["user"] = user.id
         criterion["project"] = project_id
-        criterion["criteria"] = criterion.pop("criterion_id")
+        criterion["criteria"] = criterion.pop("criterion_id", None)
 
-    if not PartnerProgramProject.objects.filter(
-        partner_program=program,
-        project_id=project_id,
-    ).exists():
+    links = PartnerProgramProject.objects.filter(
+        partner_program=program, project_id=project_id
+    )
+    if versioned:
+        links = links.filter(project__draft=False)
+    link = links.select_related("project").order_by("pk").first()
+    if link is None:
         raise ValueError("Project is not linked to the program")
 
     if (
-        program.is_distributed_evaluation
-        and not ProjectExpertAssignment.objects.filter(
-            partner_program=program,
-            project_id=project_id,
-            expert__user_id=user.id,
-        ).exists()
-    ):
+        program.is_distributed_evaluation or versioned
+    ) and not ProjectExpertAssignment.objects.filter(
+        partner_program=program,
+        project_id=project_id,
+        expert__user_id=user.id,
+    ).exists():
         raise ValueError("you are not assigned to rate this project")
 
-    return rating_data, criteria_ids, program
+    return rating_data, criteria_ids, program, link
+
+
+def _validate_full_score(criteria, rows):
+    ids = [row["criteria"].pk for row in rows]
+    allowed = {criterion.pk for criterion in criteria}
+    required = {criterion.pk for criterion in criteria if criterion.type != "str"}
+    given = set(ids)
+    if not given or len(ids) != len(given) or given - allowed or required - given:
+        raise ValidationError("Заполните все обязательные критерии без повторений.")
+    for row in rows:
+        kind = row["criteria"].type
+        if kind == "str" and row.get("value") is None:
+            row["value"] = ""
+        if kind in {"int", "float"}:
+            value = float(row["value"])
+            if not isfinite(value) or (kind == "int" and not value.is_integer()):
+                raise ValidationError("Проверьте формат числовых оценок.")
 
 
 def _send_project_rated_email(*, project: Project, program: PartnerProgram) -> None:

@@ -1,10 +1,12 @@
 # Roadmap: DEV-073
 
+from functools import partial
+
 from django import forms
 from django.conf import settings
 from django.contrib import admin
 from django.db import transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.http import HttpRequest
 from django.template.loader import render_to_string
 from django.urls import path, reverse
@@ -35,6 +37,12 @@ from partner_programs.participant_export_admin import (
     participant_export_page,
     participant_export_status,
 )
+from partner_programs.program_evaluation_admin import (
+    program_criteria_page,
+    program_results_export,
+    program_results_page,
+)
+from partner_programs.program_evaluation_experts_admin import program_experts_page
 from partner_programs.program_projects_admin import (
     program_project_page,
     program_projects_for_admin,
@@ -46,6 +54,7 @@ from partner_programs.forms import (
     ProgramFieldValueInlineFormSet,
 )
 from partner_programs.services.case_fields import case_field_has_values
+from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.participant_export_jobs import ADMIN_SOURCE, get_export_program, participant_export_rows
 from partner_programs.services.participants_excel import export_admin_participant_workbook
 from partner_programs.services.program_registrations import (
@@ -622,13 +631,8 @@ class PartnerProgramAdmin(admin.ModelAdmin):
             .get_queryset(request)
             .prefetch_related("managers", "materials", "fields")
         )
-        if "Руководитель программы" in request.user.groups.all().values_list(
-            "name", flat=True
-        ):
-            user_programs: list[int] = request.user.expert.programs.values_list(
-                "id", flat=True
-            )
-            qs = qs.filter(id__in=user_programs)
+        if request.user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
+            qs = qs.filter(Q(managers=request.user) | Q(experts__user=request.user)).distinct()
         return qs
 
     def change_view(self, request, object_id, form_url="", extra_context=None):
@@ -646,6 +650,18 @@ class PartnerProgramAdmin(admin.ModelAdmin):
     def get_urls(self):
         default_urls = super(PartnerProgramAdmin, self).get_urls()
         custom_urls = [
+            path(
+                f"program-evaluation/<int:object_id>/{route}/",
+                self.admin_site.admin_view(partial(view, admin_site=self.admin_site)),
+                name=f"program_evaluation_{name}",
+            )
+            for route, name, view in (
+                ("criteria", "criteria", program_criteria_page),
+                ("experts", "experts", program_experts_page),
+                ("results", "results", program_results_page),
+                ("results/export", "results_export", program_results_export),
+            )
+        ] + [
             path(
                 "program-projects/<int:object_id>/",
                 self.admin_site.admin_view(program_projects_page),
@@ -701,6 +717,9 @@ class PartnerProgramAdmin(admin.ModelAdmin):
             extra_context = {}
         if object_id:
             extra_context["object_id"] = int(object_id)
+            program = PartnerProgram.objects.filter(pk=object_id).first()
+            if program and is_evaluation_manager(request.user, program):
+                extra_context["show_program_evaluation"] = True
             if program_projects_for_admin(request.user).filter(pk=object_id).exists():
                 extra_context["program_projects_url"] = reverse("admin:program_projects_page", args=[object_id])
             if can_administer_registrations(request.user) and registration_programs_for(
