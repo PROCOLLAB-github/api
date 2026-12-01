@@ -63,7 +63,7 @@ def expert_rows(program):
 
 def assignment_snapshot(program):
     return list(
-        annotated_assignment_queryset(program.pk).select_related(
+        annotated_assignment_queryset(program.pk, expert_completion=True).select_related(
             "expert__user", "project"
         )
     )

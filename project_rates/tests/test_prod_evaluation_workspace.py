@@ -259,6 +259,20 @@ class ProductionEvaluationWorkspaceTests(TestCase):
         ProjectScore.objects.create(
             criteria=required, project=self.project, user=self.expert, value="8"
         )
+        organizer_workspace = self.workspace()
+        expert_row = next(
+            row
+            for row in organizer_workspace["experts"]
+            if row["id"] == self.expert.expert.pk
+        )
+        self.assertEqual(expert_row["completed"], 1)
+        assignment = next(
+            row
+            for row in organizer_workspace["projects"][0]["experts"]
+            if row["expert_id"] == self.expert.expert.pk
+        )
+        self.assertTrue(assignment["completed"])
+        self.assertEqual(organizer_workspace["ready_projects"], 1)
         self.client.force_authenticate(self.expert)
         response = self.client.get(
             "/evaluation/programs/?include=projects&status=completed"
