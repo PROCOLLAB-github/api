@@ -1,0 +1,148 @@
+name: Production Overview performance comparison (QA)
+
+on:
+  push:
+    branches: [qa/prod-overview-performance-20261201]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: PostgreSQL / ${{ matrix.order }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - order: baseline-first
+            runs: "baseline:no-export candidate:no-export baseline:queued-xlsx candidate:queued-xlsx"
+          - order: candidate-first
+            runs: "candidate:queued-xlsx baseline:queued-xlsx candidate:no-export baseline:no-export"
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_DB: procollab_ci
+          POSTGRES_USER: procollab_ci
+          POSTGRES_PASSWORD: procollab_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U procollab_ci -d procollab_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DJANGO_SETTINGS_MODULE: procollab.settings_ci
+      DJANGO_SECRET_KEY: isolated-ci-only-overview-performance-key
+      DEBUG: "False"
+      DATABASE_NAME: procollab_ci
+      DATABASE_USER: procollab_ci
+      DATABASE_PASSWORD: procollab_ci_password
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_PORT: "5432"
+      ALLOW_REACT_DEV_DEMO_SEED: "False"
+      NEXTGEN_SURFACE_ENABLED: "False"
+      AUTOPOSTING_ON: "False"
+      PROCOLLAB_PERF_OVERVIEW: "1"
+      PROCOLLAB_PERF_BASELINE_SHA: 6d543407ecd2d953acd783e7e9862c26f82c21d2
+      PROCOLLAB_PERF_CANDIDATE_SHA: dfa312c74194824e45385a8da20f196d65092885
+      PROCOLLAB_PERF_ORDER: ${{ matrix.order }}
+      PROCOLLAB_PERF_RUNS: ${{ matrix.runs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the benchmark checkout
+        shell: bash
+        run: |
+          baseline=$PROCOLLAB_PERF_BASELINE_SHA
+          candidate=$PROCOLLAB_PERF_CANDIDATE_SHA
+          analytics=partner_programs/services/project_analytics.py
+          test_path=partner_programs/tests/test_project_analytics_api.py
+
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse --is-shallow-repository)" = false
+          git merge-base --is-ancestor "$baseline" "$candidate"
+          git merge-base --is-ancestor "$candidate" HEAD
+          test -z "$(git status --porcelain)"
+          git diff --exit-code "$candidate" HEAD -- "$analytics" "$test_path"
+          test "$(git rev-parse "${baseline}:$analytics")" != "$(git rev-parse "${candidate}:$analytics")"
+          git diff --exit-code "$baseline" HEAD -- . \
+            ":(exclude)$analytics" ":(exclude)$test_path" \
+            ':(exclude).github/workflows/qa-overview-performance.yml' ':(exclude)tools/performance/'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
+          python -m pip install "poetry==2.5.1"
+          poetry install --no-interaction --no-ansi --no-root
+      - name: Run paired Overview workloads
+        shell: bash
+        run: |
+          mkdir -p perf-results
+          poetry run flake8 tools/performance
+
+          analytics=partner_programs/services/project_analytics.py
+          restore_candidate() {
+            git restore --source=HEAD --worktree -- "$analytics" &&
+              test "$(git hash-object "$analytics")" = "$(git rev-parse "HEAD:$analytics")"
+          }
+          trap restore_candidate EXIT
+
+          status=0
+          sequence=0
+          for run in $PROCOLLAB_PERF_RUNS; do
+            variant=${run%:*}
+            workload=${run#*:}
+            case "$variant" in
+              baseline) source_sha=$PROCOLLAB_PERF_BASELINE_SHA ;;
+              candidate) source_sha=$PROCOLLAB_PERF_CANDIDATE_SHA ;;
+              *) exit 1 ;;
+            esac
+
+            restore_candidate
+            if [[ "$variant" == baseline ]]; then
+              git restore --source="$source_sha" --worktree -- "$analytics"
+            fi
+            source_blob=$(git rev-parse "${source_sha}:$analytics")
+            test "$(git hash-object "$analytics")" = "$source_blob"
+
+            sequence=$((sequence + 1))
+            output="perf-results/$variant-$workload"
+            PYTHONPYCACHEPREFIX="$RUNNER_TEMP/overview-pycache-$variant" \
+            PROCOLLAB_PERF_VARIANT="$variant" \
+            PROCOLLAB_PERF_WORKLOAD="$workload" \
+            PROCOLLAB_PERF_SEQUENCE="$sequence" \
+            PROCOLLAB_PERF_SOURCE_SHA="$source_sha" \
+            PROCOLLAB_PERF_SOURCE_BLOB="$source_blob" \
+            PROCOLLAB_PERF_OUTPUT="$output.json" \
+              /usr/bin/time -v -o "$output.runner-usage.txt" \
+              poetry run python manage.py test tools.performance.mixed_workload --verbosity 2 || status=1
+            restore_candidate
+          done
+          exit "$status"
+      - name: Compare and summarize the four runs
+        if: always()
+        run: python tools/performance/summarize_overview.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overview-performance-${{ matrix.order }}
+          path: perf-results/
+          if-no-files-found: warn
