@@ -1,0 +1,54 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <h2>{{ program.name }}</h2>
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <input id="participant-export-submit" type="submit" class="default" value="Подготовить Excel"
+      {% if job.status == "queued" %}disabled{% endif %}>
+  </form>
+
+  {% if job %}
+    <p id="participant-export-status" role="status"
+      {% if job.status == "queued" %}
+        data-status-url="{% url 'admin:participant_export_status' program.pk job.id %}"
+      {% endif %}>{{ job.message }}</p>
+    <p id="participant-export-download" {% if job.status != "ready" %}hidden{% endif %}>
+      <a href="{% url 'admin:participant_export_download' program.pk job.id %}">Скачать Excel</a>
+    </p>
+    {% if job.status == "queued" %}
+      <p id="participant-export-refresh">
+        <a href="{% url 'admin:participant_export_page' program.pk %}">Обновить статус</a>
+      </p>
+      <script>
+        (() => {
+          const status = document.getElementById("participant-export-status");
+          const submit = document.getElementById("participant-export-submit");
+          const download = document.getElementById("participant-export-download");
+          const refresh = document.getElementById("participant-export-refresh");
+
+          async function poll() {
+            try {
+              const response = await fetch(status.dataset.statusUrl, {cache: "no-store"});
+              if (!response.ok) throw new Error("Status unavailable");
+              const job = await response.json();
+              status.textContent = job.message;
+              if (job.status === "queued") {
+                window.setTimeout(poll, 3000);
+                return;
+              }
+              download.hidden = job.status !== "ready";
+              refresh.hidden = true;
+            } catch {
+              status.textContent = "Не удалось проверить статус выгрузки. Обновите страницу.";
+            }
+            submit.disabled = false;
+          }
+
+          window.setTimeout(poll, 3000);
+        })();
+      </script>
+    {% endif %}
+  {% endif %}
+{% endblock %}

@@ -33,5 +33,10 @@ app.conf.beat_schedule["retry_attention_reminders"] = {
     "schedule": crontab(minute="*/5"),
 }
 
+app.conf.beat_schedule["participant_exports"] = {
+    "task": "partner_programs.tasks.recover_participant_exports",
+    "schedule": crontab(minute="*"),
+}
+
 if __name__ == "__main__":
     app.start()

@@ -1,8 +1,5 @@
 # Roadmap: DEV-073
 
-import re
-
-import tablib
 from django import forms
 from django.conf import settings
 from django.contrib import admin
@@ -33,12 +30,19 @@ from partner_programs.models import (
     TeamInvite,
     TeamMember,
 )
+from partner_programs.participant_export_admin import (
+    participant_export_download,
+    participant_export_page,
+    participant_export_status,
+)
 from partner_programs.services import prepare_project_scores_export_data
 from partner_programs.forms import (
     ProgramFieldInlineFormSet,
     ProgramFieldValueInlineFormSet,
 )
 from partner_programs.services.case_fields import case_field_has_values
+from partner_programs.services.participant_export_jobs import ADMIN_SOURCE, get_export_program, participant_export_rows
+from partner_programs.services.participants_excel import export_admin_participant_workbook
 from partner_programs.services.program_registrations import (
     SCOPED_ADMIN_GROUP,
     can_administer_registrations,
@@ -638,6 +642,21 @@ class PartnerProgramAdmin(admin.ModelAdmin):
         default_urls = super(PartnerProgramAdmin, self).get_urls()
         custom_urls = [
             path(
+                "participant-export/<int:object_id>/",
+                self.admin_site.admin_view(participant_export_page),
+                name="participant_export_page",
+            ),
+            path(
+                "participant-export/<int:object_id>/<uuid:job_id>/",
+                self.admin_site.admin_view(participant_export_status),
+                name="participant_export_status",
+            ),
+            path(
+                "participant-export/<int:object_id>/<uuid:job_id>/download/",
+                self.admin_site.admin_view(participant_export_download),
+                name="participant_export_download",
+            ),
+            path(
                 "export/<int:object_id>/",
                 self.admin_site.admin_view(self.get_export_file_view),
                 name="export_profiles",
@@ -683,52 +702,12 @@ class PartnerProgramAdmin(admin.ModelAdmin):
         return res
 
     def get_export_file_view(self, request, object_id):
-        program = PartnerProgram.objects.get(pk=object_id)
+        program = get_export_program(request.user, object_id, ADMIN_SOURCE)
         return self.get_export_file(program)
 
     def get_export_file(self, partner_program: PartnerProgram):
-        json_schema = partner_program.data_schema
-
-        profiles = PartnerProgramUserProfile.objects.filter(
-            partner_program=partner_program
-        )
-        to_delete_from_json_scheme = []
-        column_names = ["Имя", "Фамилия", "Отчество", "Почта", "Дата рождения"]
-        for field_key in json_schema:
-            if "name" not in json_schema[field_key]:
-                to_delete_from_json_scheme.append(field_key)
-            else:
-                column_names.append(json_schema[field_key]["name"])
-
-        for field_key in to_delete_from_json_scheme:
-            del json_schema[field_key]
-
-        response_data = tablib.Dataset(headers=column_names)
-        for profile in profiles:
-            if profile.user is None:
-                row = [""] * 5
-            else:
-                row = [
-                    profile.user.first_name,
-                    profile.user.last_name,
-                    profile.user.patronymic,
-                    profile.user.email,
-                    str(profile.user.birthday),
-                ]
-
-            json_data = profile.partner_program_data
-            ILLEGAL_CHARACTERS_RE = re.compile(r"[\000-\010]|[\013-\014]|[\016-\037]")
-
-            for key in json_schema:
-                value = json_data.get(key, "")  # Получаем значение из json_data
-                cleaned_value = ILLEGAL_CHARACTERS_RE.sub(
-                    "", value
-                )  # Удаляем недопустимые символы из значения
-                row.append(cleaned_value)  # Добавляем очищенное значение в row
-
-            response_data.append(row)
-
-        binary_data = response_data.export("xlsx")
+        rows = participant_export_rows(partner_program.pk, source=ADMIN_SOURCE)
+        binary_data = export_admin_participant_workbook(partner_program, rows, include_answers=False)
         file_name = (
             f"{partner_program.name} {timezone.now().strftime('%d-%m-%Y %H:%M:%S')}"
         )

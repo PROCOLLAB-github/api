@@ -12,9 +12,12 @@
 
 
     {{ block.super }}
-    <div class="submit-row">
-        <input type="button" class="export-btn" value="Экспорт" onclick="export_profiles()"/>
-    </div>
+    {% if program_participants_url %}
+        <div class="submit-row">
+            <a class="button" href="{% url 'admin:participant_export_page' object_id %}"
+                target="_blank" rel="noopener">Выгрузить участников и анкеты</a>
+        </div>
+    {% endif %}
 
 
     <div class="submit-row">
@@ -26,13 +29,6 @@
         <input type="button" class="export-btn" value="Выгрузка оценок" onclick="partner_programs_export_rates()"/>
     </div>
     <script>
-        function export_profiles() {
-
-            {% if object_id %}
-                window.open("{% url 'admin:export_profiles' object_id %}", '_blank').focus()
-            {% endif %}
-        }
-
         function mailing() {
             {% if object_id %}
                 window.open("{% url 'admin:partner_programs_mailing' object_id %}", '_blank').focus()
