@@ -1,5 +1,7 @@
 # Roadmap: DEV-073
 
+from uuid import uuid4
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -1153,6 +1155,40 @@ class EvaluationAmendment(models.Model):
             f"EvaluationAmendment<{self.pk}> evaluation={self.evaluation_id} "
             f"changed_by={self.changed_by_id}"
         )
+
+
+class ParticipantExportJob(models.Model):
+    class Source(models.TextChoices):
+        CABINET = "cabinet", "Кабинет организатора"
+        ADMIN = "admin", "Админка"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "В очереди"
+        READY = "ready", "Готово"
+        FAILED = "failed", "Ошибка"
+
+    id = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    program = models.ForeignKey(PartnerProgram, on_delete=models.CASCADE, related_name="+")
+    requested_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="+")
+    source = models.CharField(max_length=8, choices=Source.choices)
+    search = models.CharField(max_length=250, blank=True)
+    status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)
+    detail = models.CharField(max_length=255, blank=True)
+    filename = models.TextField(blank=True)
+    content = models.BinaryField(null=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+    started_at = models.DateTimeField(null=True)
+    completed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["program", "requested_by", "source", "-created_at"],
+                name="participant_export_owner",
+            ),
+            models.Index(fields=["status", "created_at"], name="participant_export_queue"),
+        ]
 
 
 class PartnerProgramUserProfile(models.Model):

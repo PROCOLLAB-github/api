@@ -16,6 +16,11 @@ from partner_programs.manager_overview_views import (
     ManagedProgramListView,
     ManagerProgramOverviewView,
 )
+from partner_programs.participant_export_views import (
+    ParticipantExportDownloadView,
+    ParticipantExportJobsView,
+    ParticipantExportJobView,
+)
 from partner_programs.participant_registration_views import (
     ProgramParticipantAnswersView,
     ProgramParticipantListView,
@@ -79,6 +84,21 @@ urlpatterns = [
         "<int:program_id>/management/participants/",
         ProgramParticipantListView.as_view(),
         name="management-participants",
+    ),
+    path(
+        "<int:program_id>/management/participants/export-jobs/",
+        ParticipantExportJobsView.as_view(),
+        name="participant-export-jobs",
+    ),
+    path(
+        "<int:program_id>/management/participants/export-jobs/<uuid:job_id>/",
+        ParticipantExportJobView.as_view(),
+        name="participant-export-job",
+    ),
+    path(
+        "<int:program_id>/management/participants/export-jobs/<uuid:job_id>/download/",
+        ParticipantExportDownloadView.as_view(),
+        name="participant-export-download",
     ),
     path(
         "<int:program_id>/management/participants/<int:registration_id>/answers/",

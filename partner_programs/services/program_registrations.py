@@ -76,25 +76,35 @@ def _answer_text(value):
     return str(value)
 
 
-def registration_answer_rows(registration):
+def visible_registration_answer_key(key):
+    normalized_key = "".join(char for char in key.casefold() if char.isalnum())
+    return normalized_key not in ACCOUNT_SECRET_KEYS
+
+
+def registration_question_labels(schema):
+    if not isinstance(schema, dict):
+        return {}
+    return {
+        key: field["name"]
+        for key, field in schema.items()
+        if visible_registration_answer_key(key)
+        and isinstance(field, dict)
+        and isinstance(field.get("name"), str)
+        and field["name"].strip()
+    }
+
+
+def registration_answer_rows(registration, *, labels=None):
     answers = registration.partner_program_data
     if not isinstance(answers, dict):
         if answers is None:
             return []
         return [{"key": None, "label": None, "text": _answer_text(answers)}]
 
-    schema = registration.partner_program.data_schema
-    labels = schema if isinstance(schema, dict) else {}
-    rows = []
-    for key, value in answers.items():
-        normalized_key = "".join(char for char in key.casefold() if char.isalnum())
-        if normalized_key in ACCOUNT_SECRET_KEYS:
-            continue
-        field = labels.get(key)
-        label = field.get("name") if isinstance(field, dict) else None
-        rows.append({
-            "key": key,
-            "label": label if isinstance(label, str) and label.strip() else None,
-            "text": _answer_text(value),
-        })
-    return rows
+    if labels is None:
+        labels = registration_question_labels(registration.partner_program.data_schema)
+    return [
+        {"key": key, "label": labels.get(key), "text": _answer_text(value)}
+        for key, value in answers.items()
+        if visible_registration_answer_key(key)
+    ]
