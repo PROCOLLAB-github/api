@@ -53,6 +53,18 @@ class UserRegistrationAPITests(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_user_registration_requires_a_valid_birthday(self):
+        registration = dict(USER_CREATE_DATA)
+        registration.pop("birthday")
+        for birthday_fields in ({}, {"birthday": None}, {"birthday": "2099-01-01"}):
+            with self.subTest(birthday_fields=birthday_fields):
+                response = self.client.post(
+                    "/auth/users/", {**registration, **birthday_fields}, format="json"
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("birthday", response.data)
+        self.assertFalse(CustomUser.objects.filter(email=registration["email"]).exists())
+
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend")
     @patch(
         "django.core.mail.backends.console.EmailBackend.write_message",

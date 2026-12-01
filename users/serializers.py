@@ -847,6 +847,7 @@ class UserChatSerializer(serializers.ModelSerializer[CustomUser]):
 class UserListSerializer(
     serializers.ModelSerializer[CustomUser], SkillsWriteSerializerMixin
 ):
+    birthday = serializers.DateField(validators=[user_birthday_validator])
     email = serializers.EmailField(
         validators=[
             UniqueValidator(

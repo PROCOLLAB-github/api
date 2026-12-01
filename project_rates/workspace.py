@@ -31,6 +31,7 @@ from project_rates.models import (
     ProjectScore,
 )
 from project_rates.program_experts import evaluation_programs, program_experts
+from project_rates.project_scoring import submission_eligible_links
 from projects.models import Collaborator
 from users.models import CustomUser, Expert
 
@@ -78,6 +79,7 @@ def revision(program):
         program.required_evaluators,
         program.max_project_rates,
         program.is_distributed_evaluation,
+        program.is_competitive,
         list(
             program_experts(program.pk, active_only=False)
             .order_by("pk")
@@ -197,9 +199,11 @@ def invited_account(accounts):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def submitted_links(program):
+def evaluation_links(program):
     return list(
-        PartnerProgramProject.objects.filter(partner_program=program, submitted=True)
+        submission_eligible_links(
+            PartnerProgramProject.objects.filter(partner_program=program)
+        )
         .select_related("project")
         .order_by("project_id")
     )
@@ -280,23 +284,25 @@ def workspace_data(program):
                 "remaining": None,
             }
         )
-    links = submitted_links(program)
-    submitted = {link.project_id for link in links}
+    links = evaluation_links(program)
+    eligible_projects = {link.project_id for link in links if not link.project.draft}
     per_project = Counter(a.project_id for a in assignments)
     complete_project = Counter(a.project_id for a in assignments if a.is_completed)
     return {
         "revision": revision(program),
         "required_evaluators": target(program),
         "managed_evaluation": program.required_evaluators is not None,
-        "submitted_projects": len(submitted),
+        "submitted_projects": len(eligible_projects),
         "unavailable_projects": unavailable_projects(links),
         "projects_missing_experts": sum(
-            per_project[p] < target(program) for p in submitted
+            per_project[p] < target(program) for p in eligible_projects
         ),
         "missing_assignments": sum(
-            max(0, target(program) - per_project[p]) for p in submitted
+            max(0, target(program) - per_project[p]) for p in eligible_projects
         ),
-        "ready_projects": sum(complete_project[p] >= target(program) for p in submitted),
+        "ready_projects": sum(
+            complete_project[p] >= target(program) for p in eligible_projects
+        ),
         "experts": rows,
         "cases": program_cases(program),
         "projects": distribution_projects(program, assignments),
@@ -355,7 +361,8 @@ def distribution_projects(program, assignments=None):
             "team_user_ids": teams[link.project_id],
             "experts": by_project[link.project_id],
         }
-        for link in links.filter(submitted=True, project__draft=False)
+        for link in submission_eligible_links(links)
+        .filter(project__draft=False)
         .select_related("project")
         .order_by("project_id")
     ]
@@ -387,7 +394,7 @@ def save_project_experts(program_id, user, data):
     keep_historical = all((pid, eid) in existing for pid in ids for eid in unavailable)
     if not ids or ids - projects.keys() or not keep_historical:
         raise ValidationError(
-            "Выберите сданные проекты и активных экспертов этой программы."
+            "Выберите доступные для оценки проекты и активных экспертов этой программы."
         )
     if len(ids) > 1 and len({projects[p]["case_name"] for p in ids}) > 1:
         raise ValidationError("Для массового назначения выберите проекты одного кейса.")

@@ -2,14 +2,22 @@ from collections import defaultdict
 
 from django.db.models import Exists, OuterRef
 
+from partner_programs.models import PartnerProgramProject
 from project_rates.evaluation_math import complete_values
 from project_rates.models import Criteria, ProjectScore
+from project_rates.project_scoring import submission_eligible_links
 
 
 def completed_assignment_ids(assignments):
-    submitted = assignments.filter(project_submitted=True).order_by()
+    links = submission_eligible_links(
+        PartnerProgramProject.objects.filter(
+            partner_program_id=OuterRef("partner_program_id"),
+            project_id=OuterRef("project_id"),
+        )
+    )
+    eligible = assignments.filter(project__draft=False).filter(Exists(links)).order_by()
     rows = list(
-        submitted.values_list("pk", "partner_program_id", "project_id", "expert__user_id")
+        eligible.values_list("pk", "partner_program_id", "project_id", "expert__user_id")
     )
     if not rows:
         return set()
@@ -20,7 +28,7 @@ def completed_assignment_ids(assignments):
     ):
         criteria_by_program[criterion.partner_program_id].append(criterion)
 
-    matching_assignment = submitted.filter(
+    matching_assignment = eligible.filter(
         partner_program_id=OuterRef("criteria__partner_program_id"),
         project_id=OuterRef("project_id"),
         expert__user_id=OuterRef("user_id"),

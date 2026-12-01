@@ -32,7 +32,7 @@ from users.models import CustomUser
 class ProductionEvaluationWorkspaceTests(TestCase):
     def setUp(self):
         self.client = APIClient()
-        self.program = create_rate_program(max_project_rates=None)
+        self.program = create_rate_program(is_competitive=True, max_project_rates=None)
         self.manager = create_rate_user(prefix="workspace-manager")
         self.program.managers.add(self.manager)
         self.expert = create_rate_expert(program=self.program)
@@ -301,3 +301,29 @@ class ProductionEvaluationWorkspaceTests(TestCase):
         data = self.client.get("/evaluation/programs/?include=projects").data
         self.assertFalse(data["has_access"])
         self.assertEqual(data["projects"]["results"], [])
+
+    def test_non_competitive_program_evaluates_projects_without_submission(self):
+        self.program.is_competitive = False
+        self.program.save(update_fields=["is_competitive"])
+        self.link.submitted = False
+        self.link.save(update_fields=["submitted"])
+        criterion = create_rate_criteria(self.program)
+        self.assertEqual(self.workspace()["projects"][0]["id"], self.project.pk)
+        response = self.assign([self.expert.expert.pk])
+        self.assertEqual(response.status_code, 200, response.data)
+
+        self.client.force_authenticate(self.expert)
+        response = self.client.get(
+            "/evaluation/programs/?include=projects&status=pending"
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertTrue(response.data["projects"]["results"][0]["can_rate"])
+        ProjectScore.objects.create(
+            criteria=criterion, project=self.project, user=self.expert, value="8"
+        )
+        response = self.client.get(
+            "/evaluation/programs/?include=projects&status=completed"
+        )
+        self.assertEqual(response.data["projects"]["count"], 1)
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(self.workspace()["ready_projects"], 1)

@@ -10,6 +10,10 @@ from partner_programs.services.evaluation_access import person_name
 from partner_programs.services.project_case_analytics import project_case_links
 from project_rates.evaluation_math import assign_places, evaluation_totals
 from project_rates.models import Criteria, ProjectExpertAssignment, ProjectScore
+from project_rates.project_scoring import (
+    has_required_submission,
+    submission_eligible_links,
+)
 
 
 class ResultsQuery(serializers.Serializer):
@@ -58,7 +62,7 @@ def results_data(program, query, *, project_link_id=None):
         raise serializers.ValidationError({"case_name": "Выберите существующий кейс."})
     links_query = project_case_links(program, field=field)
     links_query = (
-        links_query.filter(submitted=True)
+        submission_eligible_links(links_query).filter(project__draft=False)
         if project_link_id is None
         else links_query.filter(pk=project_link_id)
     )
@@ -106,6 +110,11 @@ def results_data(program, query, *, project_link_id=None):
         completed = totals["completed"]
         score = totals["score"]
         averages = totals["averages"]
+        evaluation_complete = (
+            not link.project.draft
+            and has_required_submission(program, link.submitted)
+            and completed >= required
+        )
         buckets.setdefault(link.case_name, []).append(
             {
                 "id": link.pk,
@@ -114,8 +123,8 @@ def results_data(program, query, *, project_link_id=None):
                 "case_name": link.case_name,
                 "completed": completed,
                 "required": required,
-                "evaluation_complete": link.submitted and completed >= required,
-                "ready": link.submitted and completed >= required and score is not None,
+                "evaluation_complete": evaluation_complete,
+                "ready": evaluation_complete and score is not None,
                 "score": score,
                 "place": None,
                 "averages": averages,

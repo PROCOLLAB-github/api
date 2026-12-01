@@ -5,7 +5,11 @@ from django.urls import reverse
 from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
-from partner_programs.models import PartnerProgramField, PartnerProgramFieldValue
+from partner_programs.models import (
+    PartnerProgramField,
+    PartnerProgramFieldValue,
+    PartnerProgramProject,
+)
 from project_rates.models import Criteria, ProjectScore
 from project_rates.tests.helpers import (
     create_rate_expert,
@@ -125,6 +129,32 @@ class ManagementResultsTests(TestCase):
         self.assertEqual(self.rows(search="РЕКА")[0]["place"], 4)
         self.assertEqual(len(self.rows(case_scope="selected", case_name="Т-Банк")), 1)
         self.assertEqual(self.client.get(self.url(), {"order": "bad"}).status_code, 400)
+
+    def test_non_competitive_project_has_saved_results_without_submission(self):
+        self.program.is_competitive = False
+        self.program.save(update_fields=["is_competitive"])
+        PartnerProgramProject.objects.filter(
+            partner_program=self.program, project=self.projects[0]
+        ).update(submitted=False)
+        row = self.rows(status="complete", search="Город")[0]
+        self.assertEqual((row["score"], row["place"], row["ready"]), (24, 1, True))
+
+        self.manager.is_staff = True
+        self.manager.save(update_fields=["is_staff"])
+        admin_client = Client()
+        admin_client.force_login(self.manager)
+        page = admin_client.get(
+            reverse("admin:program_evaluation_results", args=[self.program.pk]),
+            {"status": "complete", "search": "Город"},
+        )
+        self.assertContains(page, "Оценки экспертов · Город")
+        exported = self.client.get(
+            self.url(True), {"status": "complete", "search": "Город"}
+        )
+        rating = load_workbook(BytesIO(exported.content))["Рейтинг"]
+        self.assertEqual(
+            [row[1] for row in rating.iter_rows(values_only=True)][1:], ["Город"]
+        )
 
     def test_partial_evaluation_excluded_and_surplus_retained(self):
         ProjectScore.objects.create(

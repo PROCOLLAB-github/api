@@ -1,3 +1,14 @@
+from django.db.models import Q
+
+
+def submission_eligible_links(links):
+    return links.filter(Q(submitted=True) | Q(partner_program__is_competitive=False))
+
+
+def has_required_submission(program, submitted):
+    return submitted or not program.is_competitive
+
+
 def project_scoring_blocker(
     program, *, now, has_criteria, submitted, own_team, rated_count, has_own_scores
 ):
@@ -6,7 +17,7 @@ def project_scoring_blocker(
         return "Срок оценивания завершён."
     if not has_criteria:
         return "Критерии не настроены."
-    if program.is_competitive and not submitted:
+    if not has_required_submission(program, submitted):
         return "Проект ещё не сдан."
     if own_team:
         return "Нельзя оценивать проект своей команды."
