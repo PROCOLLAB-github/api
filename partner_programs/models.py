@@ -1081,9 +1081,24 @@ class EvaluationScore(models.Model):
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        self._capture_criterion_snapshot()
-        self.full_clean()
-        return super().save(*args, **kwargs)
+        from project_rates.criteria_policy import mark_locked
+        from project_rates.models import Criteria
+
+        if not self.criterion_id:
+            self.full_clean()
+        with transaction.atomic():
+            program = PartnerProgram.objects.select_for_update().get(
+                pk=self.criterion.partner_program_id
+            )
+            if self._state.adding:
+                self.criterion = Criteria.objects.get(
+                    pk=self.criterion_id, partner_program=program
+                )
+            self._capture_criterion_snapshot()
+            self.full_clean()
+            result = super().save(*args, **kwargs)
+            mark_locked(program)
+            return result
 
     class Meta:
         verbose_name = "Оценка по критерию"

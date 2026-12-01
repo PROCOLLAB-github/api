@@ -559,17 +559,23 @@ class EvaluationPatchAPITests(ExpertEvaluationAPITestCase):
         )
 
     def test_empty_scores_removes_all_scores(self):
-        EvaluationScore.objects.create(
-            evaluation=self.evaluation,
-            criterion=self.int_criterion,
-            value=Decimal("5"),
-        )
         self.authenticate()
+        response = self.client.patch(
+            self.url,
+            {"scores": [{"criterion_id": self.int_criterion.pk, "value": "5"}]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.program.refresh_from_db()
+        locked_at = self.program.evaluation_criteria_locked_at
+        self.assertIsNotNone(locked_at)
 
         response = self.client.patch(self.url, {"scores": []}, format="json")
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(self.evaluation.scores.exists())
+        self.program.refresh_from_db()
+        self.assertEqual(self.program.evaluation_criteria_locked_at, locked_at)
 
     def test_invalid_score_rolls_back_comment_and_scores(self):
         original = EvaluationScore.objects.create(

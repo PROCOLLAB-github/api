@@ -175,6 +175,13 @@ class ManagementCriteriaTests(TestCase):
         score.refresh_from_db()
         self.assertEqual(score.criterion_id, criterion.pk)
         self.assertContains(self.client.get(self.admin_url), "только для просмотра")
+        score.delete()
+        response = self.api.put(
+            self.url, {**self.payload(), "criteria": []}, format="json"
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["code"], "criteria_locked")
+        self.assertContains(self.client.get(self.admin_url), "только для просмотра")
 
     def test_other_program_staff_cannot_read_or_write(self):
         other = create_rate_user()
