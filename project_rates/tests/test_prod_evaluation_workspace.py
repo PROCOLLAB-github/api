@@ -256,9 +256,21 @@ class ProductionEvaluationWorkspaceTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(self.client.get("/evaluation/programs/").data["results"], [])
 
-        ProjectScore.objects.create(
-            criteria=required, project=self.project, user=self.expert, value="8"
+        score = ProjectScore.objects.create(
+            criteria=required, project=self.project, user=self.expert, value="0.5"
         )
+        self.assertEqual(self.workspace()["ready_projects"], 0)
+        self.client.force_authenticate(self.expert)
+        pending = self.client.get("/evaluation/programs/?include=projects&status=pending")
+        self.assertEqual(pending.status_code, 200, pending.data)
+        self.assertEqual(pending.data["results"][0]["completed"], 0)
+        self.assertEqual(
+            pending.data["projects"]["results"][0]["project_id"], self.project.pk
+        )
+
+        score.value = "8"
+        score.save(update_fields=["value"])
+        self.client.force_authenticate(self.manager)
         organizer_workspace = self.workspace()
         expert_row = next(
             row

@@ -9,6 +9,7 @@ from partner_programs.services.project_assignment_analytics import (
 )
 from partner_programs.services.project_case_analytics import project_case_links
 from partner_programs.services.case_fields import get_program_case_field
+from project_rates.assignment_progress import completed_assignment_ids
 from project_rates.models import ProjectScore
 from project_rates.program_experts import evaluation_programs
 from project_rates.project_scoring import project_scoring_blocker
@@ -17,7 +18,7 @@ from projects.models import Collaborator
 
 def cabinet_projects(user, query, program_ids):
     own = (
-        annotated_assignment_queryset(expert_completion=True)
+        annotated_assignment_queryset()
         .filter(
             expert__user=user,
             partner_program_id__in=program_ids,
@@ -31,10 +32,16 @@ def cabinet_projects(user, query, program_ids):
         project_id=OuterRef("project_id"),
     )
     visible = own.filter(project__draft=False).filter(Exists(linked))
-    pending = visible.filter(is_completed=False).count()
-    completed = visible.filter(is_completed=True).count()
-    unavailable = own.count() - pending - completed
-    selected = visible.filter(is_completed=query["status"] == "completed")
+    completed_ids = completed_assignment_ids(visible)
+    completed = len(completed_ids)
+    visible_count = visible.count()
+    pending = visible_count - completed
+    unavailable = own.count() - visible_count
+    selected = (
+        visible.filter(pk__in=completed_ids)
+        if query["status"] == "completed"
+        else visible.exclude(pk__in=completed_ids)
+    )
     if query.get("program_id"):
         selected = selected.filter(partner_program_id=query["program_id"])
     if query.get("q"):
@@ -105,7 +112,7 @@ def cabinet_projects(user, query, program_ids):
                 "program_id": program.pk,
                 "name": project.name,
                 "case_name": cases.get((program.pk, project.pk)),
-                "is_completed": assignment.is_completed,
+                "is_completed": assignment.pk in completed_ids,
                 "can_rate": reason is None,
                 "blocked_reason": reason,
             }

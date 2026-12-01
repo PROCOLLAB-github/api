@@ -23,6 +23,7 @@ from partner_programs.services.project_assignment_analytics import (
     annotated_assignment_queryset,
 )
 from partner_programs.services.project_case_analytics import project_case_links
+from project_rates.assignment_progress import completed_assignment_ids
 from project_rates.models import (
     ExpertCaseScope,
     ExpertInvitation,
@@ -62,11 +63,12 @@ def expert_rows(program):
 
 
 def assignment_snapshot(program):
-    return list(
-        annotated_assignment_queryset(program.pk, expert_completion=True).select_related(
-            "expert__user", "project"
-        )
-    )
+    assignments = annotated_assignment_queryset(program.pk)
+    completed = completed_assignment_ids(assignments)
+    rows = list(assignments.select_related("expert__user", "project"))
+    for assignment in rows:
+        assignment.is_completed = assignment.pk in completed
+    return rows
 
 
 def revision(program):
@@ -572,15 +574,15 @@ def accept_invitation(invitation, user):
 def my_programs(user):
     memberships = evaluation_programs(user)
     programs = list(memberships.order_by("name", "pk"))
+    assignments = annotated_assignment_queryset().filter(
+        expert__user=user, partner_program_id__in=[p.pk for p in programs]
+    )
+    completed = completed_assignment_ids(assignments)
     counts = {
         row["partner_program_id"]: (row["assigned"], row["completed"])
-        for row in annotated_assignment_queryset(expert_completion=True)
-        .filter(expert__user=user, partner_program_id__in=[p.pk for p in programs])
-        .order_by()
+        for row in assignments.order_by()
         .values("partner_program_id")
-        .annotate(
-            assigned=Count("pk"), completed=Count("pk", filter=Q(is_completed=True))
-        )
+        .annotate(assigned=Count("pk"), completed=Count("pk", filter=Q(pk__in=completed)))
     }
     rows = []
     for program in programs:

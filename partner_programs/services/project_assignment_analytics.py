@@ -8,7 +8,6 @@ from django.db.models import (
     Count,
     F,
     OuterRef,
-    Q,
     Subquery,
     Value,
     When,
@@ -20,8 +19,8 @@ from partner_programs.models import PartnerProgramProject
 from project_rates.models import Criteria, ProjectExpertAssignment, ProjectScore
 
 
-def annotated_assignment_queryset(program_id=None, *, expert_completion=False):
-    """Project completion for reports and for the expert cabinet."""
+def annotated_assignment_queryset(program_id=None):
+    """Project submission and legacy reporting annotations."""
     scope = program_id if program_id is not None else OuterRef("partner_program_id")
     criteria = (
         Criteria.objects.filter(partner_program_id=scope)
@@ -56,25 +55,14 @@ def annotated_assignment_queryset(program_id=None, *, expert_completion=False):
         ),
         project_submitted_at=Subquery(link.values("datetime_submitted")[:1]),
     )
-    if expert_completion:
-        required_criteria = criteria.annotate(required=Count("pk", filter=~Q(type="str")))
-        required_scores = scores.annotate(
-            required=Count("criteria_id", distinct=True, filter=~Q(criteria__type="str")),
-        )
-        assignments = assignments.annotate(
-            required_criteria=Coalesce(
-                Subquery(required_criteria.values("required")[:1]), 0
-            ),
-            required_scored=Coalesce(Subquery(required_scores.values("required")[:1]), 0),
-        )
-        complete = Q(
-            required_criteria__gt=0, required_scored__gte=F("required_criteria")
-        ) | Q(required_criteria=0, criteria_scored__gt=0)
-    else:
-        complete = Q(criteria_total__gt=0, criteria_scored__gte=F("criteria_total"))
     return assignments.annotate(
         is_completed=Case(
-            When(Q(project_submitted=True) & complete, then=Value(True)),
+            When(
+                project_submitted=True,
+                criteria_total__gt=0,
+                criteria_scored__gte=F("criteria_total"),
+                then=Value(True),
+            ),
             default=Value(False),
             output_field=BooleanField(),
         )
