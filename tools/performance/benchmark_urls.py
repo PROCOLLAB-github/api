@@ -9,12 +9,12 @@ from partner_programs.services.participants_excel import export_participant_work
 from procollab.urls import urlpatterns as production_urls
 
 from .http_workload import SYNC_EXPORT_PATH
-from .isolation import TEST_DATABASE, require_isolated_settings
+from .isolation import require_isolated_http_database
 
 
 class SyncParticipantExportView(ParticipantExportView):
     def get(self, request, program_id):
-        require_isolated_settings(database_name=TEST_DATABASE)
+        require_isolated_http_database()
         program = self.export_program(program_id)
         query = ParticipantExportQuery(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
