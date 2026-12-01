@@ -1,4 +1,3 @@
-from functools import partial
 from math import isfinite
 
 from django.db import transaction
@@ -161,10 +160,11 @@ def submit_project_scores(*, user, project_id: int, data) -> None:
         )
         mark_locked(program)
         if versioned:
-            transaction.on_commit(
-                partial(_send_project_rated_email, project=link.project, program=program),
-                robust=True,
-            )
+
+            def notify_project_leader():
+                _send_project_rated_email(project=link.project, program=program)
+
+            transaction.on_commit(notify_project_leader, robust=True)
 
     if not versioned:
         project = Project.objects.select_related("leader").get(id=project_id)

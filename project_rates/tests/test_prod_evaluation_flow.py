@@ -41,7 +41,7 @@ class ProductionEvaluationFlowTests(APITestCase):
     @patch("project_rates.services.send_email.delay")
     @patch("project_rates.tasks.send_expert_invitation.delay")
     def test_shared_flow_preserves_zero_false_and_scored_assignment(
-        self, invite_email, _rated_email
+        self, invite_email, rated_email
     ):
         self.client.force_authenticate(self.organizer)
         definitions = self.client.get(self.program_url("criteria")).data
@@ -115,14 +115,14 @@ class ProductionEvaluationFlowTests(APITestCase):
             {"criterion_id": row["id"], "value": value}
             for row, value in zip(detail["criterias"], ("0", "False"))
         ]
-        rated = self.client.post(
-            f"/rate-project/rate/{self.project.pk}",
-            {
-                "expected_revision": detail["criteria_revision"],
-                "scores": scores,
-            },
-            format="json",
-        )
+        rated_email.side_effect = RuntimeError("Тестовый сбой очереди уведомлений")
+        with self.captureOnCommitCallbacks(execute=True):
+            rated = self.client.post(
+                f"/rate-project/rate/{self.project.pk}",
+                {"expected_revision": detail["criteria_revision"], "scores": scores},
+                format="json",
+            )
+        rated_email.assert_called_once()
         self.assertEqual(rated.status_code, 201, rated.data)
         self.assertCountEqual(
             ProjectScore.objects.values_list("value", flat=True), ["0", "False"]
