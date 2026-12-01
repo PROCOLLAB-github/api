@@ -1,0 +1,92 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <h2>{{ program.name }}</h2>
+  <nav aria-label="Разделы оценивания">
+    <a href="{% url 'admin:program_evaluation_criteria' program.pk %}">Критерии оценки</a>
+    · <a href="{% url 'admin:program_evaluation_results' program.pk %}">Результаты оценивания</a>
+  </nav>
+
+  <h2>Пригласить эксперта</h2>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="invite">
+    <p><label for="expert-email">Электронная почта</label>
+      <input id="expert-email" type="email" name="email" maxlength="254" required></p>
+    {% if workspace.cases %}
+      <p><label for="expert-scope">Кейсы эксперта</label>
+        <select id="expert-scope" name="scope">
+          <option value="all">Все кейсы</option><option value="selected">Выбранные кейсы</option>
+        </select></p>
+      <p><label for="expert-cases">Выбор кейсов</label>
+        <select id="expert-cases" name="case" multiple>
+          {% for case in workspace.cases %}<option value="case:{{ case }}">{{ case }}</option>{% endfor %}
+          <option value="without_case">Без кейса</option>
+        </select></p>
+    {% endif %}
+    <button class="button" type="submit">Отправить приглашение</button>
+  </form>
+
+  <h2>Эксперты программы</h2>
+  {% if experts %}
+    <table>
+      <thead><tr><th>Эксперт</th><th>Статус</th><th>Оценено / назначено</th><th>Приглашение</th></tr></thead>
+      <tbody>
+        {% for expert in experts %}
+          <tr>
+            <th scope="row">{{ expert.name|default:expert.email }}</th>
+            <td>{{ expert.status_label }}{% if expert.delivery_label %} · {{ expert.delivery_label }}{% endif %}</td>
+            <td>{% if expert.status == 'joined' %}{{ expert.completed }} / {{ expert.assigned }}{% else %}—{% endif %}</td>
+            <td>{% if expert.invitation_id %}
+              <form method="post">
+                {% csrf_token %}
+                <input type="hidden" name="invitation_id" value="{{ expert.invitation_id }}">
+                <button class="button" type="submit" name="action" value="resend">Отправить повторно</button>
+                {% if expert.status == 'pending' %}<button class="button" type="submit" name="action" value="revoke">Отозвать</button>{% endif %}
+              </form>
+            {% else %}—{% endif %}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}<p>Экспертов и приглашений пока нет.</p>{% endif %}
+
+  <h2>Назначить экспертов на проект</h2>
+  {% if workspace.projects %}
+    <form method="get">
+      <label for="assign-project">Сданный проект</label>
+      <select id="assign-project" name="project" required>
+        <option value="">Выберите проект</option>
+        {% for project in workspace.projects %}
+          <option value="{{ project.id }}"{% if selected_project.id == project.id %} selected{% endif %}>
+            {{ project.name|default:"Проект без названия" }}{% if project.case_name %} · {{ project.case_name }}{% endif %}
+          </option>
+        {% endfor %}
+      </select>
+      <button class="button" type="submit">Показать назначения</button>
+    </form>
+    {% if selected_project %}
+      {% if candidates %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="action" value="assign">
+          <input type="hidden" name="project_id" value="{{ selected_project.id }}">
+          <input type="hidden" name="revision" value="{{ workspace.revision }}">
+          <fieldset>
+            <legend>Эксперты проекта «{{ selected_project.name }}»</legend>
+            {% for expert in candidates %}
+              <p>
+                {% if expert.protected %}<input type="hidden" name="expert_id" value="{{ expert.id }}">{% endif %}
+                <label>
+                  <input type="checkbox" name="expert_id" value="{{ expert.id }}"{% if expert.checked %} checked{% endif %}{% if expert.protected %} disabled{% endif %}>
+                  {{ expert.name }}{% if expert.protected %} — оценка сохранена{% endif %}
+                </label>
+              </p>
+            {% endfor %}
+          </fieldset>
+          <button class="button default" type="submit">Сохранить назначения</button>
+        </form>
+      {% else %}<p>Пригласите эксперта, чтобы назначить ему проект.</p>{% endif %}
+    {% endif %}
+  {% else %}<p>Сданных проектов для назначения пока нет.</p>{% endif %}
+{% endblock %}

@@ -1,0 +1,130 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/changelists.css' %}">
+{% endblock %}
+
+{% block content %}
+  <p><a href="{{ program_url }}">Настройки программы</a></p>
+  <h2>{{ program.name }}</h2>
+  {% if errors %}
+    <ul class="errorlist" role="alert">
+      {% for error in errors %}<li>{{ error }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  <form method="get" action="{% url 'admin:program_evaluation_results' program.pk %}">
+    <p>
+      <label for="result-search">Название проекта</label>
+      <input type="search" id="result-search" name="search" value="{{ query.search|default:'' }}" maxlength="200">
+    </p>
+    <p>
+      <label for="result-case">Кейс</label>
+      <select id="result-case" name="case">
+        <option value="all">Все кейсы</option>
+        <option value="without_case"{% if case_selection == 'without_case' %} selected{% endif %}>Без кейса</option>
+        {% for case in case_options %}
+          {% with case_value='case:'|add:case %}
+            <option value="{{ case_value }}"{% if case_selection == case_value %} selected{% endif %}>{{ case }}</option>
+          {% endwith %}
+        {% endfor %}
+      </select>
+    </p>
+    <p>
+      <label for="result-status">Статус оценивания</label>
+      <select id="result-status" name="status">
+        <option value="all">Все статусы</option>
+        <option value="complete"{% if query.status == 'complete' %} selected{% endif %}>Оценивание завершено</option>
+        <option value="pending"{% if query.status == 'pending' %} selected{% endif %}>Ожидает оценок</option>
+      </select>
+    </p>
+    <p>
+      <label for="result-order">Порядок по баллам</label>
+      <select id="result-order" name="order">
+        <option value="desc">Сначала больше баллов</option>
+        <option value="asc"{% if query.order == 'asc' %} selected{% endif %}>Сначала меньше баллов</option>
+      </select>
+    </p>
+    <p>
+      <input class="default" type="submit" value="Применить фильтры">
+      <a href="{% url 'admin:program_evaluation_results' program.pk %}">Сбросить фильтры</a>
+    </p>
+  </form>
+
+  {% if results %}
+    <p>
+      Требуется оценок на проект — {{ results.required_evaluators }}.
+      {% if results.maximum is not None %}Максимальный балл — {{ results.maximum }}.{% endif %}
+    </p>
+    <p>
+      <a class="button" href="{{ export_current }}">Скачать Excel с текущими фильтрами</a>
+      <a class="button" href="{{ export_all }}">Скачать Excel по всем проектам</a>
+    </p>
+
+    {% for group in results.groups %}
+      <section>
+        <h2>{{ group.case_name|default_if_none:"Без кейса" }}</h2>
+        <div class="results">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Место</th>
+                <th scope="col">Проект</th>
+                <th scope="col">Оценки</th>
+                <th scope="col">Статус</th>
+                {% for criterion in results.criteria %}
+                  {% if criterion.type == 'int' or criterion.type == 'float' %}
+                    <th scope="col">{{ criterion.name }} (среднее)</th>
+                  {% endif %}
+                {% endfor %}
+                <th scope="col">Итоговый балл</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for project in group.projects %}
+                <tr>
+                  <td>{{ project.place|default_if_none:"—" }}</td>
+                  <th scope="row">{{ project.name|default:"Проект без названия" }}</th>
+                  <td>{{ project.completed }} из {{ project.required }}</td>
+                  <td>
+                    {% if project.evaluation_complete %}Оценивание завершено
+                    {% elif project.completed %}Предварительный результат
+                    {% else %}Ожидает оценок{% endif %}
+                  </td>
+                  {% for average in project.display_averages %}
+                    <td>{{ average|default_if_none:"—" }}</td>
+                  {% endfor %}
+                  <td>{{ project.score|default_if_none:"—" }}</td>
+                </tr>
+                {% if project.experts %}
+                  <tr>
+                    <td colspan="{{ project.display_averages|length|add:5 }}">
+                      <details>
+                        <summary>Оценки экспертов · {{ project.name|default:"Проект без названия" }}</summary>
+                        {% for expert in project.experts %}
+                          <h3>{{ expert.name }}{% if expert.email %} · {{ expert.email }}{% endif %}</h3>
+                          <p>
+                            {% if expert.complete %}Полная оценка{% else %}Неполная оценка{% endif %}
+                            {% if expert.total is not None %} · Сумма баллов — {{ expert.total }}{% endif %}
+                          </p>
+                          <ul>
+                            {% for criterion_name, value in expert.display_values %}
+                              <li><strong>{{ criterion_name }}</strong> — {% if value == '' %}Пустой ответ{% else %}{{ value|default_if_none:"Нет ответа"|linebreaksbr }}{% endif %}</li>
+                            {% endfor %}
+                          </ul>
+                        {% endfor %}
+                      </details>
+                    </td>
+                  </tr>
+                {% endif %}
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% empty %}
+      <p>По выбранным фильтрам проекты не найдены.</p>
+    {% endfor %}
+  {% endif %}
+{% endblock %}

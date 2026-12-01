@@ -34,6 +34,11 @@ from partner_programs.project_analytics_views import (
     ProjectAnalyticsProjectsAwaitingEvaluationAPIView,
     ProjectAnalyticsProjectsNotSubmittedAPIView,
 )
+from partner_programs.program_evaluation_views import (
+    ManagementCriteriaView,
+    ManagementResultsExportView,
+    ManagementResultsView,
+)
 from partner_programs.submission_assignment_views import (
     ProgramSubmissionAssignmentListCreateView,
 )
@@ -60,6 +65,7 @@ from partner_programs.widget_views import ProgramRoleWidgetAPIView
 
 from partner_programs.attention_views import AttentionActionView
 from partner_programs.report_views import ProgramReportView
+from project_rates.workspace_views import ExpertsView, InvitationActionView, ProjectExpertsView
 
 app_name = "partner_programs"
 
@@ -80,6 +86,20 @@ urlpatterns = [
         name="analytics-widget",
     ),
     path("", PartnerProgramList.as_view()),
+    path("<int:pk>/management/criteria/", ManagementCriteriaView.as_view(), name="management-criteria"),
+    path("<int:pk>/management/experts/", ExpertsView.as_view(), name="management-experts"),
+    path(
+        "<int:pk>/management/expert-invitations/<int:invitation_id>/<str:action>/",
+        InvitationActionView.as_view(),
+        name="management-expert-invitation-action",
+    ),
+    path("<int:pk>/management/project-experts/", ProjectExpertsView.as_view(), name="management-project-experts"),
+    path("<int:pk>/management/results/", ManagementResultsView.as_view(), name="management-results"),
+    path(
+        "<int:pk>/management/results/export/",
+        ManagementResultsExportView.as_view(),
+        name="management-results-export",
+    ),
     path(
         "<int:program_id>/management/participants/",
         ProgramParticipantListView.as_view(),

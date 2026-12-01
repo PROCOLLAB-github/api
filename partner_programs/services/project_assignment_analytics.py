@@ -8,6 +8,7 @@ from django.db.models import (
     Count,
     F,
     OuterRef,
+    Q,
     Subquery,
     Value,
     When,
@@ -19,17 +20,18 @@ from partner_programs.models import PartnerProgramProject
 from project_rates.models import Criteria, ProjectExpertAssignment, ProjectScore
 
 
-def annotated_assignment_queryset(program_id):
-    """Authoritative program-scoped completion annotations for legacy assignments."""
+def annotated_assignment_queryset(program_id=None, *, expert_completion=False):
+    """Project completion for reports and for the expert cabinet."""
+    scope = program_id if program_id is not None else OuterRef("partner_program_id")
     criteria = (
-        Criteria.objects.filter(partner_program_id=program_id)
+        Criteria.objects.filter(partner_program_id=scope)
         .order_by()
         .values("partner_program_id")
         .annotate(total=Count("pk"))
     )
     scores = (
         ProjectScore.objects.filter(
-            criteria__partner_program_id=program_id,
+            criteria__partner_program_id=scope,
             project_id=OuterRef("project_id"),
             user_id=OuterRef("expert__user_id"),
         )
@@ -38,31 +40,43 @@ def annotated_assignment_queryset(program_id):
         .annotate(total=Count("criteria_id", distinct=True))
     )
     link = PartnerProgramProject.objects.filter(
-        partner_program_id=program_id, project_id=OuterRef("project_id")
+        partner_program_id=scope, project_id=OuterRef("project_id")
     ).order_by("pk")
-    return (
+    assignments = (
         ProjectExpertAssignment.objects.filter(partner_program_id=program_id)
-        .annotate(
-            criteria_total=Coalesce(Subquery(criteria.values("total")[:1]), 0),
-            criteria_scored=Coalesce(Subquery(scores.values("total")[:1]), 0),
-            project_submitted=Coalesce(
-                Subquery(link.values("submitted")[:1]),
-                Value(False),
-                output_field=BooleanField(),
-            ),
-            project_submitted_at=Subquery(link.values("datetime_submitted")[:1]),
+        if program_id is not None
+        else ProjectExpertAssignment.objects.all()
+    ).annotate(
+        criteria_total=Coalesce(Subquery(criteria.values("total")[:1]), 0),
+        criteria_scored=Coalesce(Subquery(scores.values("total")[:1]), 0),
+        project_submitted=Coalesce(
+            Subquery(link.values("submitted")[:1]),
+            Value(False),
+            output_field=BooleanField(),
+        ),
+        project_submitted_at=Subquery(link.values("datetime_submitted")[:1]),
+    )
+    if expert_completion:
+        required_criteria = criteria.annotate(required=Count("pk", filter=~Q(type="str")))
+        required_scores = scores.annotate(
+            required=Count("criteria_id", distinct=True, filter=~Q(criteria__type="str")),
         )
-        .annotate(
-            is_completed=Case(
-                When(
-                    project_submitted=True,
-                    criteria_total__gt=0,
-                    criteria_scored__gte=F("criteria_total"),
-                    then=Value(True),
-                ),
-                default=Value(False),
-                output_field=BooleanField(),
-            )
+        assignments = assignments.annotate(
+            required_criteria=Coalesce(
+                Subquery(required_criteria.values("required")[:1]), 0
+            ),
+            required_scored=Coalesce(Subquery(required_scores.values("required")[:1]), 0),
+        )
+        complete = Q(
+            required_criteria__gt=0, required_scored__gte=F("required_criteria")
+        ) | Q(required_criteria=0, criteria_scored__gt=0)
+    else:
+        complete = Q(criteria_total__gt=0, criteria_scored__gte=F("criteria_total"))
+    return assignments.annotate(
+        is_completed=Case(
+            When(Q(project_submitted=True) & complete, then=Value(True)),
+            default=Value(False),
+            output_field=BooleanField(),
         )
     )
 

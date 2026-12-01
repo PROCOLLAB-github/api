@@ -1,0 +1,5 @@
+{% if show_program_evaluation %}
+    <li><a href="{% url 'admin:program_evaluation_criteria' object_id %}">Критерии оценки</a></li>
+    <li><a href="{% url 'admin:program_evaluation_experts' object_id %}">Эксперты и назначения</a></li>
+    <li><a href="{% url 'admin:program_evaluation_results' object_id %}">Результаты оценивания</a></li>
+{% endif %}

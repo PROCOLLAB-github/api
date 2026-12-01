@@ -108,6 +108,14 @@ class PartnerProgram(models.Model):
             "Если включено, проекты для оценки доступны только назначенным экспертам"
         ),
     )
+    evaluation_criteria_locked_at = models.DateTimeField(null=True, editable=False)
+    evaluation_criteria_version = models.PositiveIntegerField(default=0, editable=False)
+    required_evaluators = models.PositiveIntegerField(
+        blank=True,
+        null=True,
+        editable=False,
+        verbose_name="Обязательное число оценщиков на проект",
+    )
     data_schema = models.JSONField(
         verbose_name="Схема данных в формате JSON",
         help_text="Ключи - имена полей, значения - тип поля ввода",

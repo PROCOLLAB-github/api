@@ -1,9 +1,12 @@
-from rest_framework import generics, status
+from django.utils import timezone
+from rest_framework import generics, serializers, status
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 
 from django_filters import rest_framework as filters
 
 from projects.filters import ProjectFilter
+from project_rates.criteria_policy import revision
 from project_rates.pagination import RateProjectsPagination
 from project_rates.serializers import (
     ProjectScoreCreateSerializer,
@@ -21,9 +24,33 @@ from users.models import Expert
 from users.permissions import IsExpert, IsExpertPost
 
 
+class CanReadProjectRatings(IsExpert):
+    def has_permission(self, request, view):
+        if (
+            request.user.is_authenticated
+            and request.user.is_active
+            and Expert.objects.filter(
+                user=request.user, programs__pk=view.kwargs.get("program_id")
+            ).exists()
+        ):
+            return True
+        return super().has_permission(request, view)
+
+
+class CanSubmitProjectRating(IsExpertPost):
+    def has_permission(self, request, view):
+        if (
+            request.user.is_authenticated
+            and request.user.is_active
+            and Expert.objects.filter(user=request.user, programs__isnull=False).exists()
+        ):
+            return True
+        return super().has_permission(request, view)
+
+
 class RateProject(generics.CreateAPIView):
     serializer_class = ProjectScoreCreateSerializer
-    permission_classes = [IsExpertPost]
+    permission_classes = [CanSubmitProjectRating]
 
     def create(self, request, *args, **kwargs) -> Response:
         try:
@@ -51,6 +78,12 @@ class RateProject(generics.CreateAPIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        except PermissionDenied as error:
+            return Response({"detail": error.detail}, status=error.status_code)
+        except APIException as error:
+            if isinstance(request.data, dict):
+                return Response(error.detail, status=error.status_code)
+            return Response({"error": str(error)}, status=error.status_code)
         except ValueError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
@@ -58,7 +91,7 @@ class RateProject(generics.CreateAPIView):
 
 
 class ProjectListForRate(generics.ListAPIView):
-    permission_classes = [IsExpert]
+    permission_classes = [CanReadProjectRatings]
     serializer_class = ProjectListForRateSerializer
     filter_backends = [filters.DjangoFilterBackend]
     filterset_class = ProjectFilter
@@ -74,16 +107,39 @@ class ProjectListForRate(generics.ListAPIView):
         return self._program
 
     def get_queryset(self):
-        return get_projects_for_rate_queryset(
+        assigned_only = self.request.query_params.get("assigned_only") == "1"
+        queryset = get_projects_for_rate_queryset(
             program=self._get_program(),
             user=self.request.user,
             field_filters=extract_project_rate_filters(
                 self.request.method,
                 getattr(self.request, "data", None),
             ),
+            assigned_only=assigned_only,
         )
+        if assigned_only and "project_id" in self.request.query_params:
+            project_id = serializers.IntegerField(min_value=1).run_validation(
+                self.request.query_params["project_id"]
+            )
+            queryset = queryset.filter(pk=project_id)
+        return queryset
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
-        context["program_max_rates"] = self._get_program().max_project_rates
+        program = self._get_program()
+        context["program_max_rates"] = program.max_project_rates
+        if self.request.query_params.get("assigned_only") == "1":
+            context.update(
+                assigned_program=program,
+                criteria_revision=revision(program),
+                program_criteria=list(program.criterias.order_by("pk")),
+                include_program_fields="project_id" in self.request.query_params,
+                now=timezone.now(),
+            )
         return context
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if request.query_params.get("assigned_only") == "1":
+            response["Cache-Control"] = "private, no-store"
+        return response
