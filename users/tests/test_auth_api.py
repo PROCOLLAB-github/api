@@ -56,10 +56,14 @@ class UserRegistrationAPITests(TestCase):
     def test_user_registration_requires_a_valid_birthday(self):
         registration = dict(USER_CREATE_DATA)
         registration.pop("birthday")
-        for birthday_fields in ({}, {"birthday": None}, {"birthday": "2099-01-01"}):
+        invalid_birthdays = ({}, {"birthday": None}, {"birthday": "2099-01-01"})
+        for index, birthday_fields in enumerate(invalid_birthdays, start=201):
             with self.subTest(birthday_fields=birthday_fields):
                 response = self.client.post(
-                    "/auth/users/", {**registration, **birthday_fields}, format="json"
+                    "/auth/users/",
+                    {**registration, **birthday_fields},
+                    format="json",
+                    REMOTE_ADDR=f"203.0.113.{index}",
                 )
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("birthday", response.data)
