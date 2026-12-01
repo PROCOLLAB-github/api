@@ -6,6 +6,9 @@
     {% if program_participants_url %}
         <li><a href="{{ program_participants_url }}">Участники и анкеты</a></li>
     {% endif %}
+    {% if program_projects_url %}
+        <li><a href="{{ program_projects_url }}">Проекты программы</a></li>
+    {% endif %}
 {% endblock %}
 
 {% block submit_buttons_bottom %}

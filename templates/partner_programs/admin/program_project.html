@@ -1,0 +1,36 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p><a href="{{ list_url }}">К списку проектов</a></p>
+  <h2>{{ program.name }}</h2>
+  <dl>
+    {% if cases_configured %}
+      <dt>Кейс</dt><dd>{{ row.case.name|default:"Без выбранного кейса" }}</dd>
+    {% endif %}
+    {% if program.is_competitive %}
+      <dt>Сдача решения</dt>
+      <dd>{% if row.submitted %}Сдано{% else %}Не сдано{% endif %}</dd>
+      {% if submitted_at %}
+        <dt>Дата сдачи</dt><dd>{{ submitted_at|date:"d.m.Y H:i" }}</dd>
+      {% endif %}
+    {% endif %}
+    {% if row.leader %}<dt>Лидер</dt><dd>{{ row.leader.full_name }}</dd>{% endif %}
+    {% if row.project.region %}<dt>Регион</dt><dd>{{ row.project.region }}</dd>{% endif %}
+    {% if presentation_href %}
+      <dt>Презентация</dt>
+      <dd><a href="{{ presentation_href }}" target="_blank" rel="noopener noreferrer">Открыть презентацию</a></dd>
+    {% endif %}
+  </dl>
+  {% if project_fields %}
+    <h2>Поля проекта в программе</h2>
+    <dl>
+      {% for field in project_fields %}
+        <dt>{{ field.label }}</dt>
+        <dd>{{ field.value|default:"—"|linebreaksbr }}</dd>
+      {% endfor %}
+    </dl>
+  {% endif %}
+  {% if can_view_project %}
+    <p><a href="{% url 'admin:projects_project_change' row.project.id %}">Страница проекта в админке</a></p>
+  {% endif %}
+{% endblock %}

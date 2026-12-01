@@ -113,6 +113,7 @@ jobs:
             procollab.tests.test_nextgen_surface \
             partner_programs.tests.test_program_participant_registrations \
             partner_programs.tests.test_participant_export_jobs \
+            partner_programs.tests.test_program_projects_admin \
             notifications.tests.test_surface_quarantine \
             notifications.tests.test_notifications_api \
             --verbosity 2
