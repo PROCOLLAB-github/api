@@ -352,12 +352,15 @@ class ProjectAnalyticsMetricsTests(ProjectAnalyticsFixture, TestCase):
         )
         self.assertEqual(overview_a["participant_funnel"]["with_team"], 2)
         self.assertEqual(overview_b["participant_funnel"]["with_team"], 1)
+        self.assertEqual(overview_a["participant_funnel"]["submitted_project_creators"], 1)
+        self.assertEqual(overview_b["participant_funnel"]["submitted_project_creators"], 0)
         link_b.submitted = True
         link_b.save(update_fields=["submitted"])
         for distributed in (False, True):
             program_b.is_distributed_evaluation = distributed
             program_b.save(update_fields=["is_distributed_evaluation"])
             overview_b = self.overview(program_b)
+            self.assertEqual(overview_b["participant_funnel"]["submitted_project_creators"], 1)
             self.assertEqual(
                 overview_b["evaluation_status"]["projects"]["awaiting_evaluation"], 1
             )
