@@ -1,0 +1,135 @@
+{% extends "admin/base_site.html" %}
+{% load l10n static %}
+
+{% block extrahead %}
+    {{ block.super }}
+    <script defer src="{% static 'partner_programs/admin/certificate_journal.js' %}"></script>
+{% endblock %}
+
+{% block content %}
+<p>
+    <a href="{{ change_url }}">{{ program.name }}</a> ·
+    <a href="{% url 'admin:partner_programs_partnerprogram_certificate_settings' program.pk %}">Настройки сертификатов</a>
+</p>
+<form method="get">
+    <label for="journal-status">Фильтр журнала</label>
+    <select name="status" id="journal-status">
+        {% for value, label in status_filters %}
+            <option value="{{ value }}"{% if query.status == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+    <label for="journal-search">Имя или почта</label>
+    <input type="search" name="search" id="journal-search" maxlength="200" value="{{ query.search }}">
+    <input type="submit" value="Применить">
+</form>
+{% if error %}
+    <p class="errornote">{{ error }}</p>
+{% else %}
+    <p>
+        Всего: {{ page.summary.total }} · PDF готовы: {{ page.summary.ready }} · Отправлены: {{ page.summary.sent }} ·
+        Требуют внимания: {{ page.summary.failed }} · Ошибки PDF: {{ page.summary.pdf_failed }} · Ошибки писем: {{ page.summary.email_failed }}
+    </p>
+    <p>Найдено: {{ page.count }}</p>
+    {% if page.count %}
+        <p><a href="{% url 'admin:partner_programs_partnerprogram_certificate_journal_zip' program.pk %}?{{ archive_query }}">Скачать доступные PDF по фильтру (ZIP)</a></p>
+    {% endif %}
+    {% if allow_retry %}
+        <details>
+            <summary>Повторить ошибки по фильтру</summary>
+            <form method="post" action="{% url 'admin:partner_programs_partnerprogram_certificate_journal_retry' program.pk %}">
+                {% csrf_token %}
+                {% include "partner_programs/admin/certificate_journal_query.html" %}
+                <p>
+                    <label><input type="checkbox" name="confirm" value="yes" required>
+                        Подтверждаю повтор обработки всех ошибок по фильтру.
+                    </label>
+                </p>
+                <input type="submit" value="Поставить в очередь">
+            </form>
+        </details>
+    {% endif %}
+    {% if page.count %}
+        <form id="certificate-selection" data-total="{{ page.count|unlocalize }}" method="post" action="{% url 'admin:partner_programs_partnerprogram_certificate_journal_selection' program.pk %}">
+            {% csrf_token %}
+            {% include "partner_programs/admin/certificate_journal_query.html" %}
+        </form>
+    {% endif %}
+    <div class="results">
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">Выбор</th>
+                    <th scope="col">Участник</th>
+                    <th scope="col">Почта</th>
+                    <th scope="col">PDF</th>
+                    <th scope="col">Отправка письма</th>
+                    <th scope="col">Подробности</th>
+                    <th scope="col">Скачать</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in page.results %}
+                    <tr>
+                        <td><input type="checkbox" name="ids" value="{{ row.id }}" form="certificate-selection" aria-label="Выбрать сертификат — {{ row.name }}"></td>
+                        <th scope="row">{{ row.name }}</th>
+                        <td>{{ row.email }}</td>
+                        <td>{{ row.pdf_label }}</td>
+                        <td>{{ row.email_label }}{% if row.sent_at %} · {{ row.sent_at }}{% endif %}</td>
+                        <td>{{ row.error }}{% if row.outdated %}{% if row.error %}<br>{% endif %}Шаблон PDF изменён{% endif %}</td>
+                        <td>
+                            {% url 'admin:partner_programs_partnerprogram_certificate_pdf' program.pk row.id as pdf_url %}
+                            {% if row.pdf_ready %}
+                                <a href="{{ pdf_url }}">Сохранённый PDF</a>
+                            {% endif %}
+                            {% if row.status != "pending" and row.status != "generating" and row.status != "sending" %}
+                                <form method="post" action="{{ pdf_url }}">
+                                    {% csrf_token %}
+                                    {% include "partner_programs/admin/certificate_journal_query.html" %}
+                                    <button type="submit">Скачать по текущему шаблону</button>
+                                </form>
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% empty %}
+                    <tr><td colspan="7">Сертификаты не найдены.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if page.count %}
+        <fieldset class="module aligned">
+            <h2>Действие с сертификатами</h2>
+            <p>
+                <label for="certificate-scope">Участники</label>
+                <select id="certificate-scope" name="scope" form="certificate-selection">
+                    <option value="checked">Отмеченные сертификаты</option>
+                    <option value="all">Все по фильтру, кроме отмеченных</option>
+                </select>
+            </p>
+            <p>
+                <label for="certificate-action">Действие</label>
+                <select id="certificate-action" name="action" form="certificate-selection" required>
+                    <option value="">Выберите действие</option>
+                    {% for value, label in selection_actions %}
+                        <option value="{{ value }}">{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </p>
+            <p>
+                <label><input type="checkbox" name="confirm" value="yes" form="certificate-selection">
+                    Подтверждаю отправку, обновление или повтор обработки выбранных сертификатов.
+                </label>
+            </p>
+            <p hidden>Выбрано: <output id="certificate-selection-count" aria-live="polite"></output></p>
+            <button hidden type="button" id="certificate-selection-clear">Снять выбор</button>
+            <button type="submit" form="certificate-selection">Выполнить</button>
+        </fieldset>
+    {% endif %}
+    {% if previous_query or next_query %}
+        <nav aria-label="Страницы журнала">
+            {% if previous_query %}<a data-certificate-page href="?{{ previous_query }}">Предыдущая страница</a>{% endif %}
+            {% if next_query %}<a data-certificate-page href="?{{ next_query }}">Следующая страница</a>{% endif %}
+        </nav>
+    {% endif %}
+{% endif %}
+{% endblock %}

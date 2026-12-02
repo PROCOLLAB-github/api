@@ -8,6 +8,21 @@ from partner_programs.applications_views import (
     MyProgramApplicationView,
     ProgramApplicationCreateView,
 )
+from partner_programs.certificate_views import (
+    CertificateSettingsView,
+    CertificateAssetView,
+    CertificatePreviewView,
+    CertificateTestView,
+    CertificateActivateView,
+    CertificateQueueView,
+    CertificateJournalView,
+    CertificateRetryView,
+    CertificateSelectionView,
+    CertificateDownloadView,
+    CertificateArchiveView,
+    MyCertificatesView,
+    PublicCertificateDownloadView,
+)
 from partner_programs.evaluation_views import (
     ProgramEvaluationDetailView,
     ProgramEvaluationListView,
@@ -70,6 +85,62 @@ from project_rates.workspace_views import ExpertsView, InvitationActionView, Pro
 app_name = "partner_programs"
 
 urlpatterns = [
+    path(
+        "<int:pk>/management/certificates/",
+        CertificateSettingsView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/assets/",
+        CertificateAssetView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/assets/<int:asset_id>/",
+        CertificateAssetView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/preview/",
+        CertificatePreviewView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/test/",
+        CertificateTestView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/activate/",
+        CertificateActivateView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/queue/<str:action>/",
+        CertificateQueueView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/deliveries/",
+        CertificateJournalView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/retry/",
+        CertificateRetryView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/selection/",
+        CertificateSelectionView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/deliveries/<uuid:certificate_id>/pdf/",
+        CertificateDownloadView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/certificates/archive/",
+        CertificateArchiveView.as_view(),
+    ),
+    path(
+        "<int:pk>/certificates/me/",
+        MyCertificatesView.as_view(),
+    ),
+    path(
+        "<int:pk>/certificates/download/<uuid:token>/",
+        PublicCertificateDownloadView.as_view(),
+    ),
     path(
         "<int:pk>/project-analytics/export/",
         ProgramReportView.as_view(),

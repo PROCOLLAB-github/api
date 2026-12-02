@@ -38,5 +38,10 @@ app.conf.beat_schedule["participant_exports"] = {
     "schedule": crontab(minute="*"),
 }
 
+app.conf.beat_schedule["program_certificates"] = {
+    "task": "partner_programs.tasks.dispatch_program_certificates",
+    "schedule": crontab(minute="*"),
+}
+
 if __name__ == "__main__":
     app.start()
