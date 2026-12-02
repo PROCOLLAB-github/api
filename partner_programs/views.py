@@ -1,9 +1,11 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, permissions, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -66,6 +68,8 @@ from partner_programs.serializers.project_case_drilldown import (
     case_analytics_requested,
 )
 from partner_programs.services.case_fields import get_program_case_field
+from partner_programs.services.evaluation_access import is_evaluation_manager
+from partner_programs.services.program_launch import can_create
 from partner_programs.services.exports import build_case_projects_export_file
 from partner_programs.services.project_case_analytics import build_project_case_analytics
 from partner_programs.services.project_case_drilldown import (
@@ -83,6 +87,14 @@ class PartnerProgramList(generics.ListCreateAPIView):
     serializer_class = PartnerProgramListSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     pagination_class = PartnerProgramPagination
+
+    @transaction.atomic
+    def perform_create(self, serializer):
+        actor = self.request.user
+        if not can_create(actor):
+            raise PermissionDenied("У вас нет права создавать программы.")
+        program = serializer.save(draft=True, launch_managed=True, created_by=actor)
+        program.managers.add(actor)
 
     def get_queryset(self):
         base_qs = super().get_queryset()
@@ -131,6 +143,9 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
                 .first()
             )
         is_user_member = program_user_profile is not None
+        can_manage_launch = program.launch_managed and is_evaluation_manager(
+            request.user, program
+        )
         current_project_application = None
         if is_user_member:
             current_project_application = get_current_project_application(
@@ -139,7 +154,7 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             )
         serializer_class = (
             PartnerProgramForMemberSerializer
-            if is_user_member
+            if is_user_member or can_manage_launch
             else PartnerProgramForUnregisteredUserSerializer
         )
         serializer = serializer_class(
@@ -151,13 +166,30 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             },
         )
         data = serializer.data
+        data.update(
+            mobile_cover_image_address=program.mobile_cover_image_address,
+            image_framing=program.image_framing,
+            landing_url=program.landing_url,
+        )
+        if program.launch_managed:
+            data.update(
+                description=program.description,
+                draft=program.draft,
+                program_format=program.program_format,
+                is_competitive=program.is_competitive,
+                datetime_started=program.datetime_started,
+                datetime_finished=program.datetime_finished,
+                is_user_manager=can_manage_launch,
+            )
         data["is_user_member"] = is_user_member
         data["current_project_application"] = current_project_application
         data["is_user_expert"] = bool(
             request.user.is_authenticated
             and program.experts.filter(user_id=request.user.pk).exists()
         )
-        if request.user.is_authenticated:
+        if request.user.is_authenticated and not (
+            program.launch_managed and program.draft
+        ):
             add_view(program, request.user)
         return Response(data, status=status.HTTP_200_OK)
 

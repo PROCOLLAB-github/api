@@ -239,6 +239,8 @@ class CanBindProjectToProgram(BasePermission):
             program = PartnerProgram.objects.get(pk=program_id)
         except PartnerProgram.DoesNotExist:
             raise ValidationError({"partner_program_id": "Программа не найдена."})
+        if program.launch_managed and program.draft:
+            raise ValidationError({"partner_program_id": "Программа не найдена."})
 
         submission_deadline = program.get_project_submission_deadline()
         if submission_deadline and submission_deadline < timezone.now():
@@ -246,7 +248,7 @@ class CanBindProjectToProgram(BasePermission):
                 {"partner_program_id": "Срок подачи проектов в программу завершён."}
             )
 
-        if program.datetime_finished < timezone.now():
+        if program.datetime_finished is None or program.datetime_finished < timezone.now():
             raise ValidationError(
                 {"partner_program_id": "Нельзя выбрать завершённую программу."}
             )

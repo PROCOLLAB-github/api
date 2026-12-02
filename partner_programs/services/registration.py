@@ -1,5 +1,5 @@
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from partner_programs.helpers import date_to_iso
@@ -35,13 +35,29 @@ def _send_program_registration_email(user, program: PartnerProgram) -> None:
     )
 
 
+def _lock_registration_program(program):
+    program = PartnerProgram.objects.select_for_update().get(pk=program.pk)
+    if program.launch_managed and (
+        program.draft
+        or program.datetime_registration_ends is None
+        or program.datetime_registration_ends <= timezone.now()
+    ):
+        raise ProgramRegistrationError("Регистрация в программе закрыта.")
+    return program
+
+
+@transaction.atomic
 def register_user_to_program(
     *,
     program: PartnerProgram,
     user: User,
     data,
 ) -> PartnerProgramUserProfile:
-    if program.datetime_registration_ends < timezone.now():
+    program = _lock_registration_program(program)
+    if (
+        program.datetime_registration_ends is None
+        or program.datetime_registration_ends < timezone.now()
+    ):
         raise ProgramRegistrationError("Registration period has ended.")
 
     try:
@@ -57,11 +73,13 @@ def register_user_to_program(
     return user_profile
 
 
+@transaction.atomic
 def create_user_and_register_to_program(
     *,
     program: PartnerProgram,
     data,
 ) -> PartnerProgramUserProfile:
+    program = _lock_registration_program(program)
     email = data.get("email") if data.get("email") else data.get("email_")
     if not email:
         raise ProgramRegistrationError("You need to pass an email address.")
@@ -99,9 +117,7 @@ def create_user_and_register_to_program(
             partner_program=program,
         )
     except IntegrityError:
-        raise ProgramRegistrationError(
-            "User has already registered in this program."
-        )
+        raise ProgramRegistrationError("User has already registered in this program.")
 
     _send_program_registration_email(user, program)
     return user_profile

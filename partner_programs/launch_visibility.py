@@ -1,0 +1,47 @@
+from functools import wraps
+
+from django.utils.cache import add_never_cache_headers
+from rest_framework.exceptions import NotFound
+from rest_framework.permissions import BasePermission, SAFE_METHODS
+
+from partner_programs.models import PartnerProgram, PartnerProgramProject
+from partner_programs.services.evaluation_access import is_evaluation_manager
+
+
+def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_news=False):
+    """Apply draft visibility after authentication, preserving the existing view rules."""
+
+    class DraftVisibility(BasePermission):
+        def has_permission(self, request, view):
+            key = view.kwargs[program_kwarg]
+            programs = PartnerProgram.objects.filter(launch_managed=True)
+            if project_link:
+                programs = programs.filter(
+                    pk__in=PartnerProgramProject.objects.filter(pk=key).values(
+                        "partner_program_id"
+                    )
+                )
+            else:
+                programs = programs.filter(pk=key)
+            program = programs.first()
+            if program is not None:
+                request._request.private_program_launch = True
+            if program is not None and program.draft:
+                if not is_evaluation_manager(request.user, program) or (
+                    request.method not in SAFE_METHODS and not allow_news
+                ):
+                    raise NotFound()
+            return True
+
+    view = view_class.as_view(
+        permission_classes=[DraftVisibility, *view_class.permission_classes]
+    )
+
+    @wraps(view)
+    def dispatch(request, *args, **kwargs):
+        response = view(request, *args, **kwargs)
+        if getattr(request, "private_program_launch", False):
+            add_never_cache_headers(response)
+        return response
+
+    return dispatch

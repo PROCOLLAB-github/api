@@ -114,6 +114,8 @@ def update_partner_program(
             PartnerProgramProject.objects.filter(project=instance).delete()
         else:
             partner_program = PartnerProgram.objects.get(pk=program_id)
+            if partner_program.launch_managed and partner_program.draft:
+                raise ValidationError({"error": "Программа не найдена."})
             existing_program_profile = (
                 PartnerProgramUserProfile.objects.select_related("partner_program")
                 .filter(user=user, project=instance)
@@ -130,7 +132,7 @@ def update_partner_program(
                 raise ValidationError({"error": "Срок подачи проектов в программу завершён."})
 
             if (
-                partner_program.datetime_finished < timezone.now()
+                (partner_program.datetime_finished is None or partner_program.datetime_finished < timezone.now())
                 and (existing_program_id != program_id)
             ):
                 raise ValidationError({"error": "Cannot select a completed program."})

@@ -61,6 +61,28 @@ class PartnerProgram(models.Model):
     tag = models.TextField(
         verbose_name="Тег",
     )
+    PROGRAM_FORMATS = (
+        ("accelerator", "Акселератор"),
+        ("case_championship", "Кейс-чемпионат"),
+        ("hackathon", "Хакатон"),
+        ("noncompetitive", "Неконкурсная программа"),
+    )
+    program_format = models.CharField(
+        "Формат программы", max_length=24, choices=PROGRAM_FORMATS, null=True, blank=True
+    )
+    created_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="created_partner_programs",
+    )
+    creation_key = models.UUIDField(null=True, blank=True, editable=False)
+    creation_fingerprint = models.CharField(
+        max_length=64, null=True, blank=True, editable=False
+    )
+    launch_managed = models.BooleanField(default=False, editable=False)
     description = models.TextField(
         null=True,
         blank=True,
@@ -83,6 +105,13 @@ class PartnerProgram(models.Model):
         null=True,
         blank=True,
         verbose_name="Ссылка на обложку",
+    )
+    mobile_cover_image_address = models.URLField(
+        "Ссылка на мобильную обложку", null=True, blank=True
+    )
+    image_framing = models.JSONField("Кадрирование изображений", default=dict, blank=True)
+    landing_url = models.URLField(
+        "Ссылка на сайт программы", null=True, blank=True, max_length=500
     )
     advertisement_image_address = models.URLField(
         null=True,
@@ -175,6 +204,8 @@ class PartnerProgram(models.Model):
     )
     datetime_registration_ends = models.DateTimeField(
         verbose_name="Дата окончания регистрации",
+        null=True,
+        blank=True,
     )
     datetime_application_ends = models.DateTimeField(
         null=True,
@@ -195,9 +226,13 @@ class PartnerProgram(models.Model):
     )
     datetime_started = models.DateTimeField(
         verbose_name="Дата начала",
+        null=True,
+        blank=True,
     )
     datetime_finished = models.DateTimeField(
         verbose_name="Дата окончания",
+        null=True,
+        blank=True,
     )
     datetime_created = models.DateTimeField(
         verbose_name="Дата создания", auto_now_add=True
@@ -289,6 +324,18 @@ class PartnerProgram(models.Model):
         # Constraints защищают policy одной программы. Фактический состав Team
         # требует проверки связанных строк в будущем транзакционном service.
         constraints = [
+            models.UniqueConstraint(
+                fields=("created_by", "creation_key"), name="program_creation_idempotency"
+            ),
+            models.CheckConstraint(
+                check=models.Q(draft=True)
+                | models.Q(
+                    datetime_started__isnull=False,
+                    datetime_finished__isnull=False,
+                    datetime_registration_ends__isnull=False,
+                ),
+                name="published_program_requires_dates",
+            ),
             models.CheckConstraint(
                 check=(
                     models.Q(team_min_size__isnull=True)
@@ -340,7 +387,9 @@ class PartnerProgram(models.Model):
 
     def is_project_submission_open(self) -> bool:
         deadline = self.get_project_submission_deadline()
-        return deadline is None or deadline >= timezone.now()
+        return not (self.launch_managed and self.draft) and (
+            deadline is None or deadline >= timezone.now()
+        )
 
 
 class Application(models.Model):
