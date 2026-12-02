@@ -232,9 +232,9 @@ class ProgramLaunchTests(TestCase):
         program.managers.add(self.manager)
         self.assertEqual(self.public.get(f"/programs/{program.id}/").status_code, 200)
         changes = {"datetime_registration_ends": timezone.now() + timedelta(days=1)}
-        self.assertEqual(
-            self.patch_settings(program, "dates", **changes).status_code, 409
-        )
+        response = self.patch_settings(program, "dates", **changes)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.data["code"], "reopen_confirmation_required")
         self.assertEqual(
             self.patch_settings(
                 program, "dates", **changes, confirm_reopen=True

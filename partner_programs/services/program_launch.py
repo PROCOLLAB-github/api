@@ -158,7 +158,7 @@ def validate_dates(program, values, confirm_reopen=False):
         and reopens_program_deadline(before, after, now=timezone.now())
     ):
         raise WorkspaceConflict(
-            "confirm_reopen", "Подтвердите повторное открытие завершённого этапа."
+            "reopen_confirmation_required", "Подтвердите повторное открытие завершённого этапа."
         )
 
 
