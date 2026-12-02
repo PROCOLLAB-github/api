@@ -1,5 +1,6 @@
 import copy
 import logging
+import re
 
 from django.conf import settings
 from loguru import logger
@@ -7,10 +8,18 @@ from loguru import logger
 from core.log.utils import InterceptHandler
 
 
+def _is_private_link_path(path):
+    return path.startswith("/evaluation/invitations/") or bool(
+        re.match(r"^/programs/\d+/certificates/download/", path)
+    )
+
+
 def _request_path_for_log(request):
     prefix = "/evaluation/invitations/"
     if request.path.startswith(prefix):
         return prefix + "[приглашение]/"
+    if _is_private_link_path(request.path):
+        return request.path.split("/download/", 1)[0] + "/download/[сертификат]/"
     return request.get_full_path()
 
 
@@ -46,7 +55,7 @@ class CustomLoguruMiddleware:
         path = _request_path_for_log(request)
         error = (
             type(exception).__name__
-            if request.path.startswith("/evaluation/invitations/")
+            if _is_private_link_path(request.path)
             else exception
         )
         logger.warning(f"{error} http_path={path}")

@@ -1,0 +1,102 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+<p>
+    <a href="{{ change_url }}">{{ program.name }}</a> ·
+    <a href="{% url 'admin:partner_programs_partnerprogram_certificate_journal' program.pk %}">Журнал сертификатов</a>
+</p>
+
+<section class="module" aria-labelledby="issuance-heading">
+    <h2 id="issuance-heading">Выдача сертификатов</h2>
+    <p>Зарегистрированы: {{ state.eligible_counts.all }}. Подали проект: {{ state.eligible_counts.submitted }}.</p>
+    {% if state.batch %}
+        <p>
+            {% if not state.batch.active %}Выдача приостановлена
+            {% elif state.batch.initialized_at %}Выдача запущена
+            {% else %}Выдача ожидает запуска{% endif %}.
+            Время запуска: {{ state.batch.issue_at|date:"d.m.Y H:i" }}.
+        </p>
+    {% else %}
+        <p>Выдача ещё не запускалась.</p>
+    {% endif %}
+    <form method="post" action="{% url 'admin:partner_programs_partnerprogram_certificate_action' program.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ state.revision }}">
+        {% if state.batch.active %}
+            <button type="submit" name="action" value="pause">Приостановить выдачу</button>
+        {% else %}
+            <p>
+                <label><input type="checkbox" name="confirm" value="yes">
+                    Подтверждаю запуск новой выдачи по сохранённым настройкам.
+                </label>
+            </p>
+            <button type="submit" name="action" value="activate">Запустить выдачу</button>
+            {% if state.batch %}
+                <button type="submit" name="action" value="resume">Возобновить текущую выдачу</button>
+            {% endif %}
+        {% endif %}
+    </form>
+</section>
+
+<section class="module" aria-labelledby="preview-heading">
+    <h2 id="preview-heading">Предпросмотр и пробное письмо</h2>
+    <form method="post" action="{% url 'admin:partner_programs_partnerprogram_certificate_action' program.pk %}">
+        {% csrf_token %}
+        <input type="hidden" name="revision" value="{{ state.revision }}">
+        <p><label><input type="checkbox" name="long_name" value="true"> Проверить длинное имя в PDF</label></p>
+        <button type="submit" name="action" value="preview">Скачать пробный PDF</button>
+        <button type="submit" name="action" value="test">Отправить пробное письмо на мою почту</button>
+    </form>
+</section>
+
+<section class="module" aria-labelledby="assets-heading">
+    <h2 id="assets-heading">Файлы шаблона</h2>
+    <form method="post" enctype="multipart/form-data" action="{% url 'admin:partner_programs_partnerprogram_certificate_action' program.pk %}">
+        {% csrf_token %}
+        {{ asset_form.as_p }}
+        <button type="submit" name="action" value="upload">Загрузить файл</button>
+    </form>
+    {% if state.assets.background or state.assets.signature or state.fonts %}
+        <ul>
+            {% if state.assets.background %}
+                <li><a href="{% url 'admin:partner_programs_partnerprogram_certificate_asset' program.pk state.assets.background.id %}">Фон — {{ state.assets.background.name }}</a></li>
+            {% endif %}
+            {% if state.assets.signature %}
+                <li><a href="{% url 'admin:partner_programs_partnerprogram_certificate_asset' program.pk state.assets.signature.id %}">Подпись — {{ state.assets.signature.name }}</a></li>
+            {% endif %}
+            {% for font in state.fonts %}
+                <li><a href="{% url 'admin:partner_programs_partnerprogram_certificate_asset' program.pk font.id %}">Шрифт — {{ font.name }}</a></li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+</section>
+
+<form method="post" action="{% url 'admin:partner_programs_partnerprogram_certificate_settings' program.pk %}">
+    {% csrf_token %}
+    {{ form.revision }}
+    {{ form.revision.errors }}
+    {{ form.non_field_errors }}
+    <fieldset class="module aligned">
+        <h2>Шаблон сертификата и условия выдачи</h2>
+        {% for field in form.settings_fields %}
+            <div class="form-row">
+                {{ field.errors }}
+                {{ field.label_tag }} {{ field }}
+                {% if field.help_text %}<div class="help">{{ field.help_text }}</div>{% endif %}
+            </div>
+        {% endfor %}
+    </fieldset>
+    <fieldset class="module aligned">
+        <h2>Элементы шаблона</h2>
+        {% for label, fields, has_errors in form.layout_fields %}
+            <details class="form-row"{% if has_errors %} open{% endif %}>
+                <summary>{{ label }}</summary>
+                {% for field in fields %}
+                    <p>{{ field.errors }}{{ field.label_tag }} {{ field }}</p>
+                {% endfor %}
+            </details>
+        {% endfor %}
+    </fieldset>
+    <div class="submit-row"><input type="submit" value="Сохранить настройки"></div>
+</form>
+{% endblock %}

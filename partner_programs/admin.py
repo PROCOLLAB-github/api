@@ -15,6 +15,7 @@ from django.utils import timezone
 from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
 from notifications.events import notify_program_material_published
+from partner_programs.admin_certificates import ProgramCertificatesAdminMixin
 from partner_programs.models import (
     Application,
     Evaluation,
@@ -499,7 +500,7 @@ class PartnerProgramFieldInline(admin.TabularInline):
 
 
 @admin.register(PartnerProgram)
-class PartnerProgramAdmin(admin.ModelAdmin):
+class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
     class PartnerProgramAdminForm(forms.ModelForm):
         class Meta:
             model = PartnerProgram
@@ -718,6 +719,15 @@ class PartnerProgramAdmin(admin.ModelAdmin):
         if object_id:
             extra_context["object_id"] = int(object_id)
             program = PartnerProgram.objects.filter(pk=object_id).first()
+            if (
+                program
+                and self.can_manage_certificates(request, program)
+                and self.get_queryset(request).filter(pk=program.pk).exists()
+            ):
+                extra_context["program_certificates_url"] = reverse(
+                    "admin:partner_programs_partnerprogram_certificate_settings",
+                    args=[program.pk],
+                )
             if program and is_evaluation_manager(request.user, program):
                 extra_context["show_program_evaluation"] = True
             if program_projects_for_admin(request.user).filter(pk=object_id).exists():

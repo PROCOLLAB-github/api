@@ -64,6 +64,8 @@ jobs:
 
       - name: Install dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
           python -m pip install "poetry==1.2.2"
           poetry config virtualenvs.create true
           poetry install --no-interaction --no-ansi --no-root
@@ -114,6 +116,8 @@ jobs:
             partner_programs.tests.test_program_participant_registrations \
             partner_programs.tests.test_participant_export_jobs \
             partner_programs.tests.test_program_projects_admin \
+            partner_programs.tests.test_certificates \
+            partner_programs.tests.test_certificate_admin \
             notifications.tests.test_surface_quarantine \
             notifications.tests.test_notifications_api \
             --verbosity 2
