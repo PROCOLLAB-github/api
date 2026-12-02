@@ -24,7 +24,7 @@ JSON использует snake_case; штатный Angular API interceptor п�
 - POST test/: `{revision}` → письмо с пробным PDF только текущему организатору.
 - POST activate/: `{revision}` → неизменяемый снимок шаблона и рассылки;
   `timing=manual` запускает сейчас, `scheduled` требует дату не ранее окончания.
-- POST pause/ и resume/: останавливают/возобновляют очередь текущего запуска.
+- POST queue/pause/ и queue/resume/: останавливают/возобновляют очередь текущего запуска.
 - GET deliveries/: `status=all|attention|pdf_failed|email_failed|sent|unsent`,
   `search`, `limit` (до 100), `offset`; `{count,results,summary}`.
   `failed` сохраняется как алиас `attention`.
