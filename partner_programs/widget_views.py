@@ -5,6 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from partner_programs.launch_visibility import apply_launch_cache_control, enforce_launch_visibility
 from partner_programs.models import PartnerProgram
 from partner_programs.serializers.role_analytics import ProgramRoleWidgetSerializer
 from partner_programs.services.role_analytics import build_program_role_widget
@@ -15,9 +16,14 @@ class ProgramRoleWidgetAPIView(APIView):
 
     permission_classes = [IsAuthenticated]
 
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        return apply_launch_cache_control(request._request, response)
+
     def get(self, request, pk):
         """Определяет роль по серверным связям и сериализует только её метрики."""
         program = get_object_or_404(PartnerProgram, pk=pk)
+        enforce_launch_visibility(request, program)
         # role/user_id/project_id клиента не используются для доступа или выбора.
         data = build_program_role_widget(program, request.user)
         return Response(ProgramRoleWidgetSerializer(data).data)

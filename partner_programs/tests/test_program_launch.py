@@ -82,6 +82,9 @@ class ProgramLaunchTests(TestCase):
             response = self.public.get(prefix + suffix)
             self.assertEqual(response.status_code, 404, suffix)
             self.assertIn("no-store", response["Cache-Control"])
+        widget = self.client.get(prefix + "/analytics-widget/")
+        self.assertEqual(widget.status_code, 200)
+        self.assertIn("no-store", widget["Cache-Control"])
         self.assertEqual(
             self.public.get(prefix + "/management/preview/").status_code, 403
         )
@@ -241,3 +244,19 @@ class ProgramLaunchTests(TestCase):
             ).status_code,
             200,
         )
+
+    def test_existing_program_can_display_custom_branding(self):
+        program = create_partner_program()
+        program.managers.add(self.manager)
+        branding = {
+            "mobile_cover_image_address": "https://example.com/cover.jpg",
+            "landing_url": "https://example.com/program/",
+            "image_framing": {
+                key: {"x": 45, "y": 50, "zoom": 1}
+                for key in ("cover", "mobile_cover", "logo")
+            },
+        }
+        self.assertEqual(self.patch_settings(program, "basic", **branding).status_code, 200)
+        detail = self.public.get(f"/programs/{program.pk}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual({key: detail.data[key] for key in branding}, branding)

@@ -166,11 +166,10 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             },
         )
         data = serializer.data
-        data.update(
-            mobile_cover_image_address=program.mobile_cover_image_address,
-            image_framing=program.image_framing,
-            landing_url=program.landing_url,
-        )
+        for field in ("mobile_cover_image_address", "image_framing", "landing_url"):
+            value = getattr(program, field)
+            if program.launch_managed or value:
+                data[field] = value
         if program.launch_managed:
             data.update(
                 description=program.description,

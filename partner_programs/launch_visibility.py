@@ -8,12 +8,32 @@ from partner_programs.models import PartnerProgram, PartnerProgramProject
 from partner_programs.services.evaluation_access import is_evaluation_manager
 
 
+def enforce_launch_visibility(request, program, *, allow_news=False):
+    if program is None or not program.launch_managed:
+        return
+    request._request.private_program_launch = True
+    if program.draft and (
+        not is_evaluation_manager(request.user, program)
+        or (request.method not in SAFE_METHODS and not allow_news)
+    ):
+        raise NotFound()
+
+
+def apply_launch_cache_control(request, response):
+    if getattr(request, "private_program_launch", False):
+        add_never_cache_headers(response)
+    return response
+
+
 def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_news=False):
     """Apply draft visibility after authentication, preserving the existing view rules."""
 
     class DraftVisibility(BasePermission):
         def has_permission(self, request, view):
-            key = view.kwargs[program_kwarg]
+            key = getattr(view, "kwargs", {}).get(program_kwarg)
+            if key is None:
+                # Schema generation checks permissions without a concrete URL.
+                return True
             programs = PartnerProgram.objects.filter(launch_managed=True)
             if project_link:
                 programs = programs.filter(
@@ -23,14 +43,7 @@ def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_ne
                 )
             else:
                 programs = programs.filter(pk=key)
-            program = programs.first()
-            if program is not None:
-                request._request.private_program_launch = True
-            if program is not None and program.draft:
-                if not is_evaluation_manager(request.user, program) or (
-                    request.method not in SAFE_METHODS and not allow_news
-                ):
-                    raise NotFound()
+            enforce_launch_visibility(request, programs.first(), allow_news=allow_news)
             return True
 
     view = view_class.as_view(
@@ -39,9 +52,6 @@ def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_ne
 
     @wraps(view)
     def dispatch(request, *args, **kwargs):
-        response = view(request, *args, **kwargs)
-        if getattr(request, "private_program_launch", False):
-            add_never_cache_headers(response)
-        return response
+        return apply_launch_cache_control(request, view(request, *args, **kwargs))
 
     return dispatch

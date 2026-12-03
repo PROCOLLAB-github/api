@@ -180,7 +180,7 @@ urlpatterns = [
     ),
     path(
         "<int:pk>/analytics-widget/",
-        program_view(ProgramRoleWidgetAPIView),
+        ProgramRoleWidgetAPIView.as_view(),
         name="analytics-widget",
     ),
     path("", PartnerProgramList.as_view()),
