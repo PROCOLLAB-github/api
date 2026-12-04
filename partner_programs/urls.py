@@ -28,6 +28,13 @@ from partner_programs.evaluation_views import (
     ProgramEvaluationListView,
 )
 from partner_programs.launch_visibility import program_view
+from partner_programs.organizer_views import (
+    OrganizerAccessView,
+    OrganizerInvitationActionView,
+    OrganizersView,
+    PublicOrganizerInvitationActionView,
+    PublicOrganizerInvitationView,
+)
 from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
 from partner_programs.program_launch_views import (
     ManagedLaunchProgramsView,
@@ -107,6 +114,26 @@ urlpatterns = [
     path("drafts/", ProgramDraftCreateView.as_view()),
     path("managed-launch/", ManagedLaunchProgramsView.as_view()),
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
+    path(
+        "organizer-invitations/<str:token>/",
+        PublicOrganizerInvitationView.as_view(),
+    ),
+    path(
+        "organizer-invitations/<str:token>/<str:action>/",
+        PublicOrganizerInvitationActionView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/organizers/",
+        OrganizersView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/organizers/<int:user_id>/remove/",
+        OrganizerAccessView.as_view(),
+    ),
+    path(
+        "<int:pk>/management/organizer-invitations/<int:invitation_id>/<str:action>/",
+        OrganizerInvitationActionView.as_view(),
+    ),
     path("<int:pk>/management/materials/", ProgramMaterialsView.as_view(), name="management-materials"),
     path(
         "<int:pk>/management/materials/<int:material_id>/",

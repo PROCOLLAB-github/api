@@ -1,10 +1,14 @@
+from urllib.parse import urlencode
+
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.conf import settings
 from django.db.models.signals import post_save
 from django.dispatch import receiver
+from django.http import Http404
 from django.template.loader import render_to_string
 from django_rest_passwordreset.signals import reset_password_token_created
+from rest_framework.exceptions import APIException
 
 from users.models import CustomUser, Expert, Investor, Member, Mentor
 
@@ -32,7 +36,9 @@ def update_dataset_migration_applied(sender, instance, **kwargs):
     """Update the `dataset_migration_applied` attribute based on the presence of `v2_speciality` and `skills`."""
 
     def update_migration():
-        dataset_migration_applied = bool(instance.v2_speciality and instance.skills.exists())
+        dataset_migration_applied = bool(
+            instance.v2_speciality and instance.skills.exists()
+        )
         if instance.dataset_migration_applied != dataset_migration_applied:
             CustomUser.objects.filter(pk=instance.pk).update(
                 dataset_migration_applied=dataset_migration_applied
@@ -47,6 +53,31 @@ def password_reset_token_created(sender, instance, reset_password_token, *args, 
     reset_password_url = (
         f"https://app.procollab.ru/auth/reset_password/?token={reset_password_token.key}"
     )
+    request_data = getattr(getattr(instance, "request", None), "data", {})
+    organizer_token = request_data.get("organizer_invitation_token")
+    if organizer_token:
+        from partner_programs.services.organizers import (
+            organizer_frontend_url,
+            token_invitation,
+        )
+
+        try:
+            invitation = token_invitation(organizer_token, allow_accepted=True)
+        except (APIException, Http404):
+            invitation = None
+        if (
+            invitation
+            and invitation.email.lower() == reset_password_token.user.email.lower()
+        ):
+            query = urlencode(
+                {
+                    "token": reset_password_token.key,
+                    "organizer_invitation": organizer_token,
+                }
+            )
+            reset_password_url = (
+                f"{organizer_frontend_url()}/organizer-password-reset/?{query}"
+            )
     context = {
         "user": reset_password_token.user,
         "email": reset_password_token.user.email,
