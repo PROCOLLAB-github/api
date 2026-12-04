@@ -3,6 +3,9 @@
 
 {% block object-tools-items %}
     {{ block.super }}
+    {% if program_launch_url %}
+        <li><a href="{{ program_launch_url }}">Настройки и публикация</a></li>
+    {% endif %}
     {% if program_participants_url %}
         <li><a href="{{ program_participants_url }}">Участники и анкеты</a></li>
     {% endif %}
@@ -27,9 +30,11 @@
     {% endif %}
 
 
-    <div class="submit-row">
-        <input type="button" class="export-btn" value="Рассылка" onclick="mailing()"/>
-    </div>
+    {% if show_program_mailing %}
+        <div class="submit-row">
+            <input type="button" class="export-btn" value="Рассылка" onclick="mailing()"/>
+        </div>
+    {% endif %}
 
 
     <div class="submit-row">

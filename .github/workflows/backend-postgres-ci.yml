@@ -118,6 +118,8 @@ jobs:
             partner_programs.tests.test_program_projects_admin \
             partner_programs.tests.test_certificates \
             partner_programs.tests.test_certificate_admin \
+            partner_programs.tests.test_program_launch \
+            partner_programs.tests.test_program_launch_admin \
             notifications.tests.test_surface_quarantine \
             notifications.tests.test_notifications_api \
             --verbosity 2

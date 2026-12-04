@@ -27,6 +27,19 @@ from partner_programs.evaluation_views import (
     ProgramEvaluationDetailView,
     ProgramEvaluationListView,
 )
+from partner_programs.launch_visibility import program_view
+from partner_programs.program_launch_views import (
+    ManagedLaunchProgramsView,
+    ManagementCasesView,
+    ManagementOverviewView,
+    ManagementSettingsView,
+    ProgramCapabilitiesView,
+    ProgramDraftCreateView,
+    ProgramPreviewView,
+    ProgramPublishView,
+    ProgramReadinessView,
+    ProgramReturnToDraftView,
+)
 from partner_programs.manager_overview_views import (
     ManagedProgramListView,
     ManagerProgramOverviewView,
@@ -80,11 +93,25 @@ from partner_programs.widget_views import ProgramRoleWidgetAPIView
 
 from partner_programs.attention_views import AttentionActionView
 from partner_programs.report_views import ProgramReportView
-from project_rates.workspace_views import ExpertsView, InvitationActionView, ProjectExpertsView
+from project_rates.workspace_views import (
+    ExpertsView,
+    InvitationActionView,
+    ProjectExpertsView,
+)
 
 app_name = "partner_programs"
 
 urlpatterns = [
+    path("capabilities/", ProgramCapabilitiesView.as_view()),
+    path("drafts/", ProgramDraftCreateView.as_view()),
+    path("managed-launch/", ManagedLaunchProgramsView.as_view()),
+    path("<int:pk>/management/", ManagementOverviewView.as_view()),
+    path("<int:pk>/management/settings/cases/", ManagementCasesView.as_view()),
+    path("<int:pk>/management/settings/<str:section>/", ManagementSettingsView.as_view()),
+    path("<int:pk>/management/launch/", ProgramReadinessView.as_view()),
+    path("<int:pk>/management/preview/", ProgramPreviewView.as_view()),
+    path("<int:pk>/management/publish/", ProgramPublishView.as_view()),
+    path("<int:pk>/management/return-to-draft/", ProgramReturnToDraftView.as_view()),
     path(
         "<int:pk>/management/certificates/",
         CertificateSettingsView.as_view(),
@@ -157,15 +184,29 @@ urlpatterns = [
         name="analytics-widget",
     ),
     path("", PartnerProgramList.as_view()),
-    path("<int:pk>/management/criteria/", ManagementCriteriaView.as_view(), name="management-criteria"),
-    path("<int:pk>/management/experts/", ExpertsView.as_view(), name="management-experts"),
+    path(
+        "<int:pk>/management/criteria/",
+        ManagementCriteriaView.as_view(),
+        name="management-criteria",
+    ),
+    path(
+        "<int:pk>/management/experts/", ExpertsView.as_view(), name="management-experts"
+    ),
     path(
         "<int:pk>/management/expert-invitations/<int:invitation_id>/<str:action>/",
         InvitationActionView.as_view(),
         name="management-expert-invitation-action",
     ),
-    path("<int:pk>/management/project-experts/", ProjectExpertsView.as_view(), name="management-project-experts"),
-    path("<int:pk>/management/results/", ManagementResultsView.as_view(), name="management-results"),
+    path(
+        "<int:pk>/management/project-experts/",
+        ProjectExpertsView.as_view(),
+        name="management-project-experts",
+    ),
+    path(
+        "<int:pk>/management/results/",
+        ManagementResultsView.as_view(),
+        name="management-results",
+    ),
     path(
         "<int:pk>/management/results/export/",
         ManagementResultsExportView.as_view(),
@@ -231,50 +272,59 @@ urlpatterns = [
         ProjectAnalyticsProjectsNotSubmittedAPIView.as_view(),
         name="project-analytics-projects-not-submitted",
     ),
-    path("<int:pk>/", PartnerProgramDetail.as_view()),
+    path("<int:pk>/", program_view(PartnerProgramDetail)),
     path(
         "<int:pk>/acknowledge-welcome/",
-        PartnerProgramWelcomeAcknowledgement.as_view(),
+        program_view(PartnerProgramWelcomeAcknowledgement),
         name="partner-program-acknowledge-welcome",
     ),
     path(
         "partner-program-projects/<int:pk>/submit/",
-        PartnerProgramProjectSubmitView.as_view(),
+        program_view(PartnerProgramProjectSubmitView, project_link=True),
         name="partner-program-project-submit",
     ),
     path(
         "partner-program-projects/<int:pk>/fields/",
-        PartnerProgramProjectFieldsView.as_view(),
+        program_view(PartnerProgramProjectFieldsView, project_link=True),
         name="partner-program-project-fields",
     ),
-    path("<int:pk>/schema/", PartnerProgramDataSchema.as_view()),
-    path("<int:pk>/register/", PartnerProgramRegister.as_view()),
-    path("<int:pk>/register_new/", PartnerProgramCreateUserAndRegister.as_view()),
-    path("<int:pk>/set_liked/", PartnerProgramSetLiked.as_view()),
-    path("<int:pk>/set_viewed/", PartnerProgramSetViewed.as_view()),
-    path("<int:partnerprogram_pk>/news/", NewsList.as_view()),
-    path("<int:partnerprogram_pk>/news/<int:pk>/", NewsDetail.as_view()),
+    path("<int:pk>/schema/", program_view(PartnerProgramDataSchema)),
+    path("<int:pk>/register/", program_view(PartnerProgramRegister)),
+    path("<int:pk>/register_new/", program_view(PartnerProgramCreateUserAndRegister)),
+    path("<int:pk>/set_liked/", program_view(PartnerProgramSetLiked)),
+    path("<int:pk>/set_viewed/", program_view(PartnerProgramSetViewed)),
+    path(
+        "<int:partnerprogram_pk>/news/",
+        program_view(NewsList, program_kwarg="partnerprogram_pk", allow_news=True),
+    ),
+    path(
+        "<int:partnerprogram_pk>/news/<int:pk>/",
+        program_view(NewsDetail, program_kwarg="partnerprogram_pk", allow_news=True),
+    ),
     path(
         "<int:partnerprogram_pk>/news/<int:pk>/set_viewed/",
-        NewsDetailSetViewed.as_view(),
+        program_view(NewsDetailSetViewed, program_kwarg="partnerprogram_pk"),
     ),
     path(
-        "<int:partnerprogram_pk>/news/<int:pk>/set_liked/", NewsDetailSetLiked.as_view()
+        "<int:partnerprogram_pk>/news/<int:pk>/set_liked/",
+        program_view(NewsDetailSetLiked, program_kwarg="partnerprogram_pk"),
     ),
-    path("<int:pk>/filters/", ProgramFiltersAPIView.as_view(), name="program-filters"),
+    path(
+        "<int:pk>/filters/", program_view(ProgramFiltersAPIView), name="program-filters"
+    ),
     path(
         "<int:pk>/projects/filter/",
-        ProgramProjectFilterAPIView.as_view(),
+        program_view(ProgramProjectFilterAPIView),
         name="program-projects-filter",
     ),
     path(
         "<int:pk>/projects/",
-        PartnerProgramProjectsAPIView.as_view(),
+        program_view(PartnerProgramProjectsAPIView),
         name="partner-program-projects",
     ),
     path(
         "<int:pk>/projects/apply/",
-        PartnerProgramProjectApplyView.as_view(),
+        program_view(PartnerProgramProjectApplyView),
         name="partner-program-project-apply",
     ),
     path(

@@ -2,7 +2,6 @@
 
 from functools import partial
 
-from django import forms
 from django.conf import settings
 from django.contrib import admin
 from django.db import transaction
@@ -16,6 +15,12 @@ from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
 from notifications.events import notify_program_material_published
 from partner_programs.admin_certificates import ProgramCertificatesAdminMixin
+from partner_programs.admin_publication import (
+    NonCaseFieldAdminForm,
+    NonCaseFieldInlineFormSet,
+    ProgramPublicationAdminMixin,
+)
+from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import (
     Application,
     Evaluation,
@@ -50,10 +55,7 @@ from partner_programs.program_projects_admin import (
     program_projects_page,
 )
 from partner_programs.services import prepare_project_scores_export_data
-from partner_programs.forms import (
-    ProgramFieldInlineFormSet,
-    ProgramFieldValueInlineFormSet,
-)
+from partner_programs.forms import ProgramFieldValueInlineFormSet
 from partner_programs.services.case_fields import case_field_has_values
 from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.participant_export_jobs import ADMIN_SOURCE, get_export_program, participant_export_rows
@@ -495,25 +497,20 @@ class PartnerProgramMaterialInline(admin.StackedInline):
 
 class PartnerProgramFieldInline(admin.TabularInline):
     model = PartnerProgramField
-    formset = ProgramFieldInlineFormSet
+    form = NonCaseFieldAdminForm
+    formset = NonCaseFieldInlineFormSet
     extra = 0
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).exclude(name=PROGRAM_CASE_FIELD_NAME)
 
 
 @admin.register(PartnerProgram)
-class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
-    class PartnerProgramAdminForm(forms.ModelForm):
-        class Meta:
-            model = PartnerProgram
-            fields = "__all__"
-            widgets = {
-                "name": forms.TextInput(attrs={"size": 80}),
-                "tag": forms.TextInput(attrs={"size": 80}),
-                "description": forms.Textarea(attrs={"rows": 4, "cols": 82}),
-                "city": forms.TextInput(attrs={"size": 80}),
-            }
-
+class PartnerProgramAdmin(
+    ProgramPublicationAdminMixin, ProgramCertificatesAdminMixin, admin.ModelAdmin
+):
     inlines = [PartnerProgramMaterialInline, PartnerProgramFieldInline]
-    form = PartnerProgramAdminForm
+    change_form_template = "partner_programs/admin/programs_change_form.html"
     list_display = (
         "id",
         "name",
@@ -549,12 +546,13 @@ class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
                     "tag",
                     "description",
                     "city",
+                    "program_format",
+                    "publication_status",
                     "is_competitive",
                     "projects_availability",
                     "publish_projects_after_finish",
                     "max_project_rates",
                     "is_distributed_evaluation",
-                    "draft",
                     (
                         "datetime_started",
                         "datetime_registration_ends",
@@ -565,9 +563,11 @@ class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
                     (
                         "image_address",
                         "cover_image_address",
+                        "mobile_cover_image_address",
                         "advertisement_image_address",
                     ),
-                    ("presentation_address", "registration_link"),
+                    ("presentation_address", "registration_link", "landing_url"),
+                    "image_framing",
                     "data_schema",
                 )
             },
@@ -632,21 +632,16 @@ class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
             .get_queryset(request)
             .prefetch_related("managers", "materials", "fields")
         )
-        if request.user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
+        if not request.user.is_superuser and request.user.groups.filter(
+            name=SCOPED_ADMIN_GROUP
+        ).exists():
             qs = qs.filter(Q(managers=request.user) | Q(experts__user=request.user)).distinct()
         return qs
 
-    def change_view(self, request, object_id, form_url="", extra_context=None):
-        if "Руководитель программы" in request.user.groups.all().values_list(
-            "name", flat=True
-        ):
-            self.change_form_template = (
-                "partner_programs/admin/program_manager_change_form.html"
-            )
-        else:
-            self.change_form_template = "partner_programs/admin/programs_change_form.html"
-
-        return super().change_view(request, object_id, form_url, extra_context)
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and (
+            obj is None or is_evaluation_manager(request.user, obj)
+        )
 
     def get_urls(self):
         default_urls = super(PartnerProgramAdmin, self).get_urls()
@@ -714,22 +709,23 @@ class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
         return MailingTemplateRender().render_template(request, None, users, None)
 
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
-        if extra_context is None:
-            extra_context = {}
-        if object_id:
+        extra_context = dict(extra_context or {})
+        if object_id and str(object_id).isdecimal():
             extra_context["object_id"] = int(object_id)
-            program = PartnerProgram.objects.filter(pk=object_id).first()
-            if (
-                program
-                and self.can_manage_certificates(request, program)
-                and self.get_queryset(request).filter(pk=program.pk).exists()
-            ):
+            program = self.get_object(request, str(object_id))
+            if program and self.can_manage_certificates(request, program):
                 extra_context["program_certificates_url"] = reverse(
                     "admin:partner_programs_partnerprogram_certificate_settings",
                     args=[program.pk],
                 )
             if program and is_evaluation_manager(request.user, program):
                 extra_context["show_program_evaluation"] = True
+                extra_context["program_launch_url"] = reverse(
+                    "admin:partner_programs_partnerprogram_launch", args=[program.pk]
+                )
+                extra_context["show_program_mailing"] = not request.user.groups.filter(
+                    name=SCOPED_ADMIN_GROUP
+                ).exists()
             if program_projects_for_admin(request.user).filter(pk=object_id).exists():
                 extra_context["program_projects_url"] = reverse("admin:program_projects_page", args=[object_id])
             if can_administer_registrations(request.user) and registration_programs_for(
@@ -742,10 +738,7 @@ class PartnerProgramAdmin(ProgramCertificatesAdminMixin, admin.ModelAdmin):
                     f"{participants_url}?partner_program__id__exact={int(object_id)}"
                 )
 
-        res = super(PartnerProgramAdmin, self).changeform_view(
-            request, object_id, extra_context=extra_context
-        )
-        return res
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
     def get_export_file_view(self, request, object_id):
         program = get_export_program(request.user, object_id, ADMIN_SOURCE)
@@ -940,6 +933,20 @@ class PartnerProgramProjectAdmin(admin.ModelAdmin):
 
 @admin.register(PartnerProgramField)
 class PartnerProgramFieldAdmin(admin.ModelAdmin):
+    form = NonCaseFieldAdminForm
+
+    def has_change_permission(self, request, obj=None):
+        return (
+            (obj is None or obj.name != PROGRAM_CASE_FIELD_NAME)
+            and super().has_change_permission(request, obj)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return (
+            (obj is None or obj.name != PROGRAM_CASE_FIELD_NAME)
+            and super().has_delete_permission(request, obj)
+        )
+
     def get_deleted_objects(self, objs, request):
         """Use Django's standard protected deletion UI for single and bulk actions."""
         deleted, counts, permissions_needed, protected = super().get_deleted_objects(

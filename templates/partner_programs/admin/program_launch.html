@@ -1,0 +1,106 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock %}
+
+{% block content %}
+  {% if program %}
+    <p>
+      {% if can_view_program %}
+        <a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">{{ program.name }}</a>
+      {% else %}
+        {{ program.name }}
+      {% endif %}
+      {% if mode != "launch" %}
+        · <a href="{% url 'admin:partner_programs_partnerprogram_launch' program.pk %}">Настройки и публикация</a>
+      {% endif %}
+    </p>
+  {% endif %}
+
+  {% if action_error %}<p class="errornote" role="alert">{{ action_error }}</p>{% endif %}
+  {% if mode == "launch" %}
+    <p><strong>Статус программы</strong> · {% if state.program.draft %}Черновик{% else %}Опубликована{% endif %}</p>
+    <ul class="object-tools">
+      <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_preview' program.pk %}">Предпросмотр для участника</a></li>
+    </ul>
+    <section class="module" aria-labelledby="launch-checks">
+      <h2 id="launch-checks">Готовность к публикации</h2>
+      <ul>
+        {% for check in state.checks %}
+          <li><strong>{{ check.title }}</strong> · {% if check.ready %}Готово{% else %}Требует внимания{% endif %}. {{ check.detail }}</li>
+        {% endfor %}
+      </ul>
+      {% for warning in state.warnings %}<p>{{ warning }}</p>{% endfor %}
+    </section>
+    <section class="module" aria-labelledby="launch-settings">
+      <h2 id="launch-settings">Настройки программы</h2>
+      <ul>
+        <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'basic' %}">Основные настройки и ссылка на регистрацию</a></li>
+        <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'dates' %}">Сроки программы</a></li>
+        <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'cases' %}">Кейсы программы</a></li>
+      </ul>
+    </section>
+    {% if state.program.draft %}
+      {% if state.can_publish %}
+        <form method="post" action="{% url 'admin:partner_programs_partnerprogram_publish' program.pk %}">
+          {% csrf_token %}
+          <input type="hidden" name="revision" value="{{ state.revision }}">
+          <div class="submit-row"><input type="submit" class="default" value="Опубликовать программу"></div>
+        </form>
+      {% endif %}
+    {% else %}
+      <p><a class="button" href="{% url 'admin:partner_programs_partnerprogram_unpublish' program.pk %}">Вернуть в черновик</a></p>
+    {% endif %}
+  {% elif mode == "preview" %}
+    <p>Здесь показана сохранённая страница программы с точки зрения участника.</p>
+    <section class="module" aria-labelledby="participant-preview">
+      {% if images.cover_image_address %}
+        <p><img src="{{ images.cover_image_address }}" alt="" style="max-width: 100%; max-height: 260px;" referrerpolicy="no-referrer"></p>
+      {% endif %}
+      <h2 id="participant-preview">{{ preview.name }}</h2>
+      {% if images.image_address %}
+        <p><img src="{{ images.image_address }}" alt="" width="80" style="max-height: 80px; object-fit: contain;" referrerpolicy="no-referrer"></p>
+      {% endif %}
+      {% if preview.city %}<p>{{ preview.city }}</p>{% endif %}
+      {% if preview.description %}<p>{{ preview.description|striptags|linebreaksbr }}</p>{% endif %}
+      {% if preview.datetime_started or preview.datetime_finished %}
+        <p>Сроки программы · {{ preview.datetime_started|date:"d.m.Y H:i"|default:"—" }} — {{ preview.datetime_finished|date:"d.m.Y H:i"|default:"—" }}</p>
+      {% endif %}
+      {% if preview.datetime_registration_ends %}
+        <p>Окончание регистрации · {{ preview.datetime_registration_ends|date:"d.m.Y H:i" }}</p>
+      {% endif %}
+      {% if preview.registration_link %}
+        <p>Ссылка на регистрацию · {{ preview.registration_link }}</p>
+      {% endif %}
+      {% if preview.materials %}
+        <h3>Материалы программы</h3>
+        <ul>{% for material in preview.materials %}<li>{{ material.title }}</li>{% endfor %}</ul>
+      {% endif %}
+    </section>
+  {% elif form %}
+    {% if mode == "create" %}
+      <p>Программа будет создана как черновик и будет видна организаторам.</p>
+    {% elif mode == "unpublish" %}
+      <p>Страница программы и регистрация будут скрыты от участников. Участники, их ответы, проекты и оценки сохранятся.</p>
+    {% endif %}
+    <form method="post" novalidate>
+      {% csrf_token %}
+      {{ form.as_p }}
+      <div class="submit-row">
+        {% if mode == "create" %}
+          <input type="submit" class="default" value="Создать программу">
+          <a href="{% url 'admin:partner_programs_partnerprogram_changelist' %}">Отмена</a>
+        {% elif mode == "unpublish" %}
+          <input type="submit" class="default" value="Вернуть в черновик">
+          <a href="{% url 'admin:partner_programs_partnerprogram_launch' program.pk %}">Отмена</a>
+        {% else %}
+          <input type="submit" class="default" value="Сохранить настройки">
+          <a href="{% url 'admin:partner_programs_partnerprogram_launch' program.pk %}">Отмена</a>
+        {% endif %}
+      </div>
+    </form>
+  {% endif %}
+{% endblock %}
