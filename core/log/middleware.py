@@ -8,18 +8,25 @@ from loguru import logger
 from core.log.utils import InterceptHandler
 
 
+INVITATION_PATHS = ("/evaluation/invitations/", "/programs/organizer-invitations/")
+
+
 def _is_private_link_path(path):
-    return path.startswith("/evaluation/invitations/") or bool(
+    return path.startswith(INVITATION_PATHS) or bool(
         re.match(r"^/programs/\d+/certificates/download/", path)
     )
 
 
 def _request_path_for_log(request):
-    prefix = "/evaluation/invitations/"
-    if request.path.startswith(prefix):
-        return prefix + "[приглашение]/"
+    for prefix in INVITATION_PATHS:
+        if request.path.startswith(prefix):
+            return prefix + "[приглашение]/"
     if _is_private_link_path(request.path):
         return request.path.split("/download/", 1)[0] + "/download/[сертификат]/"
+    if re.match(
+        r"^/admin/partner_programs/partnerprogram/\d+/organizers/$", request.path
+    ):
+        return request.path
     return request.get_full_path()
 
 
@@ -54,8 +61,6 @@ class CustomLoguruMiddleware:
     def process_exception(self, request, exception):
         path = _request_path_for_log(request)
         error = (
-            type(exception).__name__
-            if _is_private_link_path(request.path)
-            else exception
+            type(exception).__name__ if _is_private_link_path(request.path) else exception
         )
         logger.warning(f"{error} http_path={path}")

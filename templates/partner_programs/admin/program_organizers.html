@@ -1,0 +1,79 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+    <p><a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">{{ program.name }}</a></p>
+    {% if action_error %}<p role="alert" class="errornote">{{ action_error }}</p>{% endif %}
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="invite">
+        <input type="hidden" name="revision" value="{{ snapshot.revision }}">
+        {{ email.errors }}
+        {{ email.label_tag }} {{ email }}
+        <button type="submit">Отправить приглашение</button>
+    </form>
+
+    <form method="get">
+        <label for="organizer-search">Имя или электронная почта</label>
+        <input id="organizer-search" name="q" type="search" maxlength="254" value="{{ search }}">
+        <label for="organizer-status">Статус</label>
+        <select id="organizer-status" name="status">
+            <option value="">Все</option>
+            <option value="joined"{% if selected_status == "joined" %} selected{% endif %}>Организаторы</option>
+            <option value="pending"{% if selected_status == "pending" %} selected{% endif %}>Ожидают принятия</option>
+            <option value="expired"{% if selected_status == "expired" %} selected{% endif %}>Приглашение истекло</option>
+        </select>
+        <button type="submit">Найти</button>
+    </form>
+    <p>Активных организаторов: {{ snapshot.active_organizer_count }}. Приглашений: {{ snapshot.invitation_count }}.</p>
+    {% if rows %}
+        <table>
+            <thead><tr><th scope="col">Организатор</th><th scope="col">Электронная почта</th><th scope="col">Статус</th><th scope="col">Действия</th></tr></thead>
+            <tbody>
+                {% for row in rows %}
+                    <tr>
+                        <th scope="row">{{ row.name|default:"—" }}{% if row.is_self %} (вы){% endif %}</th>
+                        <td>{{ row.email }}</td>
+                        <td>
+                            {% if row.status == "joined" %}
+                                {% if row.active %}Активен{% else %}Аккаунт неактивен{% endif %}
+                            {% elif row.status == "expired" %}Приглашение истекло
+                            {% elif row.delivery_status == "failed" %}Не удалось отправить
+                            {% elif row.delivery_status == "queued" %}В очереди отправки
+                            {% else %}Приглашение отправлено{% endif %}
+                        </td>
+                        <td>
+                            {% if row.can_remove or row.invitation_id %}
+                                <form method="post">
+                                    {% csrf_token %}
+                                    <input type="hidden" name="revision" value="{{ snapshot.revision }}">
+                                    {% if row.invitation_id %}
+                                        <input type="hidden" name="target_id" value="{{ row.invitation_id }}">
+                                        <button type="submit" name="action" value="resend">Отправить повторно</button>
+                                        <details>
+                                            <summary>Отозвать приглашение</summary>
+                                            <p>Отправленная ссылка перестанет действовать.</p>
+                                            <button type="submit" name="action" value="revoke">Подтвердить отзыв</button>
+                                        </details>
+                                    {% else %}
+                                        <input type="hidden" name="target_id" value="{{ row.user_id }}">
+                                        <details>
+                                            <summary>{% if row.is_self %}Выйти из организаторов{% else %}Снять доступ{% endif %}</summary>
+                                            <p>Доступ к управлению этой программой будет снят.</p>
+                                            <button type="submit" name="action" value="remove">Подтвердить снятие доступа</button>
+                                        </details>
+                                    {% endif %}
+                                </form>
+                            {% else %}
+                                Последний активный организатор
+                            {% endif %}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% elif search or selected_status %}
+        <p>По выбранным условиям ничего не найдено.</p>
+    {% else %}
+        <p>У программы пока нет организаторов и приглашений.</p>
+    {% endif %}
+{% endblock %}

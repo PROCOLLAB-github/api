@@ -19,6 +19,7 @@ from partner_programs.admin_publication import (
     ProgramPublicationAdminMixin,
 )
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
+from partner_programs.organizer_admin import ORGANIZERS_ADMIN_URL, ProgramOrganizersAdminMixin
 from partner_programs.models import (
     Application,
     Evaluation,
@@ -502,7 +503,8 @@ class PartnerProgramFieldInline(admin.TabularInline):
 
 @admin.register(PartnerProgram)
 class PartnerProgramAdmin(
-    ProgramPublicationAdminMixin, ProgramCertificatesAdminMixin, admin.ModelAdmin
+    ProgramPublicationAdminMixin, ProgramCertificatesAdminMixin, ProgramOrganizersAdminMixin,
+    admin.ModelAdmin,
 ):
     inlines = [PartnerProgramFieldInline]
     change_form_template = "partner_programs/admin/programs_change_form.html"
@@ -529,7 +531,6 @@ class PartnerProgramAdmin(
     )
     list_filter = ("city", "participation_format")
 
-    autocomplete_fields = ("managers",)
     date_hierarchy = "datetime_started"
     readonly_fields = ("datetime_created", "datetime_updated")
     fieldsets = (
@@ -577,7 +578,6 @@ class PartnerProgramAdmin(
                 )
             },
         ),
-        ("Менеджеры программы", {"fields": ("managers",)}),
         ("Служебная информация", {"fields": ("datetime_created", "datetime_updated")}),
     )
 
@@ -712,6 +712,9 @@ class PartnerProgramAdmin(
                 if self.has_change_permission(request, program):
                     extra_context["program_materials_url"] = reverse(
                         ADMIN_MATERIALS, args=[program.pk]
+                    )
+                    extra_context["program_organizers_url"] = reverse(
+                        ORGANIZERS_ADMIN_URL, args=[program.pk]
                     )
             if program_projects_for_admin(request.user).filter(pk=object_id).exists():
                 extra_context["program_projects_url"] = reverse("admin:program_projects_page", args=[object_id])
