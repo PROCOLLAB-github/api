@@ -10,6 +10,7 @@ from requests import Response
 from files.constants import SUPPORTED_IMAGES_TYPES
 from files.exceptions import SelectelUploadError
 from files.helpers import convert_image_to_webp
+from files.models import UserFile
 from files.typings import FileInfo
 from procollab.settings import SELECTEL_SWIFT_URL
 
@@ -143,3 +144,18 @@ class CDN:
         quality: int = 70,
     ) -> FileInfo:
         return self.storage.upload(File(file, quality), user)
+
+
+uploads_cdn = CDN(storage=SelectelSwiftStorage())
+
+
+def store_user_file(cdn, uploaded_file, user):
+    info = cdn.upload(uploaded_file, user)
+    return UserFile.objects.create(
+        user=user,
+        link=info.url,
+        name=info.name,
+        size=info.size,
+        extension=info.extension,
+        mime_type=info.mime_type,
+    )

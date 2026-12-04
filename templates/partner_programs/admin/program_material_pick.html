@@ -1,0 +1,9 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+    <form method="post">
+        {% csrf_token %}
+        {{ form.as_p }}
+        <div class="submit-row"><input type="submit" class="default" value="Продолжить"></div>
+    </form>
+{% endblock %}

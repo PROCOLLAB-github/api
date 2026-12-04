@@ -4,7 +4,6 @@ from functools import partial
 
 from django.conf import settings
 from django.contrib import admin
-from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest
 from django.template.loader import render_to_string
@@ -13,7 +12,6 @@ from django.utils import timezone
 
 from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
-from notifications.events import notify_program_material_published
 from partner_programs.admin_certificates import ProgramCertificatesAdminMixin
 from partner_programs.admin_publication import (
     NonCaseFieldAdminForm,
@@ -49,6 +47,11 @@ from partner_programs.program_evaluation_admin import (
     program_results_page,
 )
 from partner_programs.program_evaluation_experts_admin import program_experts_page
+from partner_programs.program_material_admin import (
+    ADMIN_MATERIALS,
+    ProgramMaterialAdminMixin,
+    program_material_urls,
+)
 from partner_programs.program_projects_admin import (
     program_project_page,
     program_projects_for_admin,
@@ -487,14 +490,6 @@ class EvaluationAmendmentAdmin(admin.ModelAdmin):
         return False
 
 
-class PartnerProgramMaterialInline(admin.StackedInline):
-    model = PartnerProgramMaterial
-    extra = 1
-    fields = ("title", "url", "file")
-    readonly_fields = ("datetime_created", "datetime_updated")
-    autocomplete_fields = ("file",)
-
-
 class PartnerProgramFieldInline(admin.TabularInline):
     model = PartnerProgramField
     form = NonCaseFieldAdminForm
@@ -509,7 +504,7 @@ class PartnerProgramFieldInline(admin.TabularInline):
 class PartnerProgramAdmin(
     ProgramPublicationAdminMixin, ProgramCertificatesAdminMixin, admin.ModelAdmin
 ):
-    inlines = [PartnerProgramMaterialInline, PartnerProgramFieldInline]
+    inlines = [PartnerProgramFieldInline]
     change_form_template = "partner_programs/admin/programs_change_form.html"
     list_display = (
         "id",
@@ -614,23 +609,11 @@ class PartnerProgramAdmin(
             fieldset for fieldset in fieldsets if fieldset[0] != "Участие и заявки"
         )
 
-    @transaction.atomic
-    def save_formset(self, request, form, formset, change):
-        super().save_formset(request, form, formset, change)
-        if formset.model is not PartnerProgramMaterial:
-            return
-        for material in formset.new_objects:
-            notify_program_material_published(
-                material,
-                program=formset.instance,
-                actor=request.user,
-            )
-
     def get_queryset(self, request: HttpRequest) -> QuerySet[PartnerProgram]:
         qs = (
             super()
             .get_queryset(request)
-            .prefetch_related("managers", "materials", "fields")
+            .prefetch_related("managers", "fields")
         )
         if not request.user.is_superuser and request.user.groups.filter(
             name=SCOPED_ADMIN_GROUP
@@ -699,7 +682,7 @@ class PartnerProgramAdmin(
                 name="partner_programs_export_rates",
             ),
         ]
-        return custom_urls + default_urls
+        return program_material_urls(self.admin_site) + custom_urls + default_urls
 
     def mailing(self, request, partner_program):
         profiles = PartnerProgramUserProfile.objects.filter(
@@ -726,6 +709,10 @@ class PartnerProgramAdmin(
                 extra_context["show_program_mailing"] = not request.user.groups.filter(
                     name=SCOPED_ADMIN_GROUP
                 ).exists()
+                if self.has_change_permission(request, program):
+                    extra_context["program_materials_url"] = reverse(
+                        ADMIN_MATERIALS, args=[program.pk]
+                    )
             if program_projects_for_admin(request.user).filter(pk=object_id).exists():
                 extra_context["program_projects_url"] = reverse("admin:program_projects_page", args=[object_id])
             if can_administer_registrations(request.user) and registration_programs_for(
@@ -873,22 +860,12 @@ class PartnerProgramUserProfileAdmin(admin.ModelAdmin):
 
 
 @admin.register(PartnerProgramMaterial)
-class PartnerProgramMaterialAdmin(admin.ModelAdmin):
+class PartnerProgramMaterialAdmin(ProgramMaterialAdminMixin, admin.ModelAdmin):
     list_display = ("title", "program", "short_url", "has_file", "datetime_created")
     list_filter = ("program",)
     search_fields = ("title", "program__name")
 
     readonly_fields = ("datetime_created", "datetime_updated")
-
-    @transaction.atomic
-    def save_model(self, request, obj, form, change):
-        super().save_model(request, obj, form, change)
-        if not change:
-            notify_program_material_published(
-                obj,
-                program=obj.program,
-                actor=request.user,
-            )
 
     def short_url(self, obj):
         return obj.url[:60] if obj.url else "—"

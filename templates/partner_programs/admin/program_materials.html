@@ -1,0 +1,51 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+    <p><a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">{{ program.name }}</a></p>
+    {% if form %}
+        <form method="post" enctype="multipart/form-data">
+            {% csrf_token %}
+            {% if deleting %}
+                <p>Материал «{{ deleting.title }}» исчезнет из программы. Загруженный файл сохранится.</p>
+            {% endif %}
+            {{ form.as_p }}
+            <div class="submit-row">
+                <input type="submit" class="default" value="{% if deleting %}Удалить материал{% else %}Сохранить материал{% endif %}">
+                <a href="{% url 'admin:program_materials' program.pk %}">К списку материалов</a>
+            </div>
+        </form>
+    {% else %}
+        <p><a class="button" href="{% url 'admin:program_material_add' program.pk %}">Добавить материал</a></p>
+        {% if materials %}
+            <table>
+                <caption>Материалы программы</caption>
+                <thead><tr><th scope="col">Название</th><th scope="col">Источник</th><th scope="col">Действия</th></tr></thead>
+                <tbody>
+                    {% for material in materials %}
+                        <tr>
+                            <th scope="row">{{ material.title }}</th>
+                            <td>
+                                {% if material.url|lower|slice:":8" == "https://" or material.url|lower|slice:":7" == "http://" %}
+                                    <a href="{{ material.url }}" target="_blank" rel="noopener noreferrer"
+                                       aria-label="Открыть материал «{{ material.title }}»">
+                                        {% if material.file %}Файл{% else %}Ссылка{% endif %}
+                                    </a>
+                                {% elif material.file %}Файл
+                                {% elif material.url %}Ссылка
+                                {% else %}Источник отсутствует{% endif %}
+                            </td>
+                            <td>
+                                <a href="{% url 'admin:program_material' program.pk material.pk %}"
+                                   aria-label="Изменить материал «{{ material.title }}»">Изменить</a>
+                                <a href="{% url 'admin:program_material_delete' program.pk material.pk %}"
+                                   aria-label="Удалить материал «{{ material.title }}»">Удалить</a>
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        {% else %}
+            <p>Материалы пока не добавлены.</p>
+        {% endif %}
+    {% endif %}
+{% endblock %}

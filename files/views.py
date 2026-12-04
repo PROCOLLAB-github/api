@@ -4,7 +4,7 @@ from rest_framework import permissions, status
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
-from files.service import CDN, SelectelSwiftStorage
+from files.service import store_user_file, uploads_cdn
 from files.models import UserFile
 from files.serializers import UserFileSerializer
 
@@ -14,7 +14,7 @@ class FileView(generics.GenericAPIView):
     serializer_class = UserFileSerializer
     queryset = UserFile.objects.all()
 
-    cdn = CDN(storage=SelectelSwiftStorage())
+    cdn = uploads_cdn
 
     @transaction.atomic
     def post(self, request):
@@ -22,16 +22,8 @@ class FileView(generics.GenericAPIView):
         Creates a UserFile object and uploads the file to Selectel
         """
 
-        info = self.cdn.upload(request.FILES["file"], request.user)
-        UserFile.objects.create(
-            user=request.user,
-            link=info.url,
-            name=info.name,
-            size=info.size,
-            extension=info.extension,
-            mime_type=info.mime_type,
-        )
-        return Response({"url": info.url}, status=status.HTTP_201_CREATED)
+        file = store_user_file(self.cdn, request.FILES["file"], request.user)
+        return Response({"url": file.link}, status=status.HTTP_201_CREATED)
 
     def delete(self, request, *args, **kwargs):
         """deletes the file (only if the request is sent by the user who owns it!)
