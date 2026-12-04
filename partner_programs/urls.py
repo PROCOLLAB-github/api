@@ -28,6 +28,7 @@ from partner_programs.evaluation_views import (
     ProgramEvaluationListView,
 )
 from partner_programs.launch_visibility import program_view
+from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
 from partner_programs.program_launch_views import (
     ManagedLaunchProgramsView,
     ManagementCasesView,
@@ -106,6 +107,12 @@ urlpatterns = [
     path("drafts/", ProgramDraftCreateView.as_view()),
     path("managed-launch/", ManagedLaunchProgramsView.as_view()),
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
+    path("<int:pk>/management/materials/", ProgramMaterialsView.as_view(), name="management-materials"),
+    path(
+        "<int:pk>/management/materials/<int:material_id>/",
+        ProgramMaterialView.as_view(),
+        name="management-material",
+    ),
     path("<int:pk>/management/settings/cases/", ManagementCasesView.as_view()),
     path("<int:pk>/management/settings/<str:section>/", ManagementSettingsView.as_view()),
     path("<int:pk>/management/launch/", ProgramReadinessView.as_view()),

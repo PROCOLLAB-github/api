@@ -1,9 +1,11 @@
 from types import SimpleNamespace
 
 from django.contrib import admin
+from django.contrib.auth.models import Permission
 from django.db import connection, transaction
 from django.test import RequestFactory, TestCase
 from django.test.utils import CaptureQueriesContext
+from django.urls import reverse
 from rest_framework.test import APIClient
 
 from courses.admin_config.content import CourseAdmin
@@ -17,7 +19,6 @@ from news.services import (
 from news.tests.helpers import create_partner_program, create_project, create_user
 from notifications.events import notify_program_news_published
 from notifications.models import Notification
-from partner_programs.admin import PartnerProgramAdmin, PartnerProgramMaterialAdmin
 from partner_programs.models import (
     PartnerProgramMaterial,
     PartnerProgramUserProfile,
@@ -176,56 +177,34 @@ class ProgramNewsNotificationTests(TestCase):
         )
 
 
-class MaterialFormset:
-    model = PartnerProgramMaterial
-
-    def __init__(self, program, titles):
-        self.instance = program
-        self.titles = titles
-        self.new_objects = []
-
-    def save(self):
-        self.new_objects = [
-            PartnerProgramMaterial.objects.create(
-                program=self.instance,
-                title=title,
-                url=f"https://example.com/{index}",
-            )
-            for index, title in enumerate(self.titles, start=1)
-        ]
-        return self.new_objects
-
-
 class ProgramMaterialNotificationTests(TestCase):
     def setUp(self):
         self.actor = create_user(prefix="material-notification-actor")
+        self.actor.is_staff = True
+        self.actor.save(update_fields=["is_staff"])
+        self.actor.user_permissions.add(
+            Permission.objects.get(codename="change_partnerprogram")
+        )
         self.participant = create_user(prefix="material-notification-participant")
         self.outsider = create_user(prefix="material-notification-outsider")
         self.program = create_partner_program(manager=self.actor)
         add_program_member(self.program, self.actor)
         add_program_member(self.program, self.participant)
-        self.request = RequestFactory().post("/admin/partner-program/")
-        self.request.user = self.actor
-        self.program_admin = PartnerProgramAdmin(self.program.__class__, admin.site)
-        self.material_admin = PartnerProgramMaterialAdmin(
-            PartnerProgramMaterial,
-            admin.site,
+        self.client.force_login(self.actor)
+
+    def save_admin_material(self, title):
+        response = self.client.post(
+            reverse("admin:program_material_add", args=[self.program.pk]),
+            {"title": title, "url": "https://example.com/rules"},
         )
+        self.assertEqual(response.status_code, 302)
+        return self.program.materials.get(title=title)
 
-    def save_inline_materials(self, *titles):
-        formset = MaterialFormset(self.program, titles)
-        self.program_admin.save_formset(
-            self.request,
-            SimpleNamespace(),
-            formset,
-            change=True,
-        )
-        return formset.new_objects
-
-    def test_inline_create_notifies_members_and_each_material_has_own_event(self):
-        materials = self.save_inline_materials("Регламент")
-        materials.extend(self.save_inline_materials("Шаблон", "Презентация"))
-
+    def test_admin_create_notifies_members_and_each_material_has_own_event(self):
+        materials = [
+            self.save_admin_material(title)
+            for title in ("Регламент", "Шаблон", "Презентация")
+        ]
         notifications = Notification.objects.filter(
             type=Notification.Type.PROGRAM_MATERIAL_PUBLISHED
         )
@@ -240,7 +219,6 @@ class ProgramMaterialNotificationTests(TestCase):
             set(notifications.values_list("event_key", flat=True)),
             {f"program-material:{material.pk}:published" for material in materials},
         )
-
         first = notifications.get(
             event_key=f"program-material:{materials[0].pk}:published"
         )
@@ -253,55 +231,57 @@ class ProgramMaterialNotificationTests(TestCase):
         self.assertEqual(first.actor_id, self.actor.pk)
 
     def test_update_and_delete_do_not_create_notifications(self):
-        material = self.save_inline_materials("Материал")[0]
+        material = self.save_admin_material("Материал")
         initial_count = Notification.objects.count()
-
-        material.title = "Обновлённый материал"
-        self.material_admin.save_model(
-            self.request,
-            material,
-            SimpleNamespace(),
-            change=True,
+        response = self.client.post(
+            reverse("admin:program_material", args=[self.program.pk, material.pk]),
+            {
+                "title": "Обновлённый материал",
+                "url": material.url,
+                "expected_updated_at": material.datetime_updated.isoformat(),
+            },
         )
-        self.material_admin.delete_model(self.request, material)
-
+        self.assertEqual(response.status_code, 302)
+        material.refresh_from_db()
+        response = self.client.post(
+            reverse("admin:program_material_delete", args=[self.program.pk, material.pk]),
+            {"expected_updated_at": material.datetime_updated.isoformat()},
+        )
+        self.assertEqual(response.status_code, 302)
         self.assertEqual(Notification.objects.count(), initial_count)
 
-    def test_standalone_admin_create_uses_same_event(self):
-        material = PartnerProgramMaterial(
-            program=self.program,
-            title="Отдельный материал",
-            url="https://example.com/standalone",
+    def test_api_create_uses_same_event(self):
+        api = APIClient()
+        api.force_authenticate(self.actor)
+        response = api.post(
+            reverse("partner_programs:management-materials", args=[self.program.pk]),
+            {"title": "Материал кабинета", "url": "https://example.com/rules"},
+            format="json",
         )
-
-        self.material_admin.save_model(
-            self.request,
-            material,
-            SimpleNamespace(),
-            change=False,
-        )
-
+        self.assertEqual(response.status_code, 201)
+        material_id = response.data["id"]
         self.assertTrue(
             Notification.objects.filter(
                 recipient=self.participant,
-                event_key=f"program-material:{material.pk}:published",
+                event_key=f"program-material:{material_id}:published",
             ).exists()
         )
+
+    def test_draft_does_not_notify_members(self):
+        self.program.draft = True
+        self.program.save(update_fields=["draft"])
+        self.save_admin_material("Материал в черновике")
+        self.assertFalse(Notification.objects.exists())
 
     def test_failed_admin_transaction_leaves_no_material_or_notification(self):
         with self.assertRaises(RuntimeError):
             with transaction.atomic():
-                self.save_inline_materials("Откатываемый материал")
+                self.save_admin_material("Откатываемый материал")
                 raise RuntimeError("rollback")
-
         self.assertFalse(
             PartnerProgramMaterial.objects.filter(title="Откатываемый материал").exists()
         )
-        self.assertFalse(
-            Notification.objects.filter(
-                type=Notification.Type.PROGRAM_MATERIAL_PUBLISHED
-            ).exists()
-        )
+        self.assertFalse(Notification.objects.exists())
 
 
 class CourseNotificationTests(TestCase):
