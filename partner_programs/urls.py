@@ -42,6 +42,7 @@ from partner_programs.organizer_views import (
     PublicOrganizerInvitationActionView,
     PublicOrganizerInvitationView,
 )
+from partner_programs.program_guide_views import ManagementHelpStateView
 from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
 from partner_programs.program_launch_views import (
     ManagedLaunchProgramsView,
@@ -121,6 +122,7 @@ urlpatterns = [
     path("drafts/", ProgramDraftCreateView.as_view()),
     path("managed-launch/", ManagedLaunchProgramsView.as_view()),
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
+    path("<int:pk>/management/help-state/", ManagementHelpStateView.as_view(), name="management-help-state"),
     path("<int:pk>/management/registration/", RegistrationSettingsView.as_view()),
     path("<int:pk>/management/registration/publish/", RegistrationPublishView.as_view()),
     path("<int:pk>/management/registration/import/", RegistrationImportView.as_view()),

@@ -49,6 +49,7 @@ from partner_programs.program_evaluation_admin import (
     program_results_page,
 )
 from partner_programs.program_evaluation_experts_admin import program_experts_page
+from partner_programs.program_guide_admin import GUIDES_ADMIN_URL, ProgramGuideAdminMixin
 from partner_programs.program_material_admin import (
     ADMIN_MATERIALS,
     ProgramMaterialAdminMixin,
@@ -508,6 +509,7 @@ class PartnerProgramAdmin(
     ProgramCertificatesAdminMixin,
     ProgramOrganizersAdminMixin,
     ProgramRegistrationAdminMixin,
+    ProgramGuideAdminMixin,
     admin.ModelAdmin,
 ):
     inlines = [PartnerProgramFieldInline]
@@ -714,6 +716,7 @@ class PartnerProgramAdmin(
                     name=SCOPED_ADMIN_GROUP
                 ).exists()
                 if self.has_change_permission(request, program):
+                    extra_context["program_guides_url"] = reverse(GUIDES_ADMIN_URL, args=[program.pk])
                     extra_context["program_registration_url"] = reverse(
                         "admin:partner_programs_partnerprogram_registration",
                         args=[program.pk],
