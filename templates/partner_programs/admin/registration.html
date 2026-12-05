@@ -1,0 +1,126 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+  <style>
+    .registration-actions { display: flex; flex-wrap: wrap; gap: .75rem; }
+    .registration-field { margin: 1rem; padding: .5rem; border: 1px solid var(--border-color); }
+    .registration-field legend { padding-inline: .5rem; font-weight: 600; }
+    .registration-field .form-row { overflow-wrap: anywhere; }
+    .registration-preview-body { padding: .75rem; overflow-wrap: anywhere; }
+    .registration-preview-body.mobile { max-width: 375px; }
+    .registration-preview-body :is(input, textarea, select) { box-sizing: border-box; max-width: 100%; }
+    #registration-link { box-sizing: border-box; width: min(100%, 32rem); }
+  </style>
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Главная</a> &rsaquo;
+    <a href="{% url 'admin:partner_programs_partnerprogram_changelist' %}">Программы</a> &rsaquo;
+    <a href="{{ change_url }}">{{ program.name }}</a> &rsaquo; Регистрация
+  </div>
+{% endblock %}
+
+{% block content %}
+  <p><a href="{{ launch_url }}">Настройки и публикация программы</a></p>
+  <section class="module aligned" aria-labelledby="registration-status">
+    <h2 id="registration-status">Статус анкеты</h2>
+    {% if state.published %}
+      <p>Анкета опубликована. Версия {{ state.published_version }}. Сохранение черновика не меняет действующую анкету.</p>
+    {% else %}
+      <p>Анкета ещё не опубликована.</p>
+    {% endif %}
+    {% if program.draft %}
+      <p>Программа в черновике. Участники увидят регистрацию после публикации программы.</p>
+    {% endif %}
+    {% if registration_link and not program.draft %}
+      <p>
+        <label for="registration-link">Ссылка на регистрацию</label>
+        <input id="registration-link" type="url" readonly value="{{ registration_link }}">
+        <a href="{{ registration_link }}" target="_blank" rel="noopener">Открыть страницу регистрации (в новой вкладке)</a>
+      </p>
+    {% endif %}
+  </section>
+  {% if conflict %}
+    <p class="errornote">
+      Ваши правки остались в форме ниже.
+      <a href="{{ editor_url }}" target="_blank" rel="noopener">Откройте текущий черновик в новой вкладке</a>,
+      чтобы сверить версии и перенести свои правки.
+    </p>
+  {% endif %}
+  <form method="post" enctype="multipart/form-data" novalidate>
+    {% csrf_token %}
+    {{ form.revision }}
+    {{ form.revision.errors }}
+    {{ form.non_field_errors }}
+    <section class="module aligned" aria-labelledby="registration-mode">
+      <h2 id="registration-mode">Способ регистрации</h2>
+      <div class="form-row">{{ form.mode.errors }}{{ form.mode }}</div>
+      <div class="form-row">
+        {% if state.external_url %}
+          <p>Внешняя ссылка · {{ state.external_url }}</p>
+        {% else %}
+          <p>Внешняя ссылка пока не задана.</p>
+        {% endif %}
+        <a href="{{ external_settings_url }}">Указать внешнюю ссылку в настройках программы</a>
+      </div>
+    </section>
+    <section class="module aligned" aria-labelledby="registration-fields-title">
+      <h2 id="registration-fields-title">Анкета участника</h2>
+      <p>При регистрации через PROCOLLAB новый участник также заполнит данные аккаунта.</p>
+      <p>При удалении поля ранее полученные ответы сохраняются в карточках участников и выгрузке.</p>
+      {{ fields.management_form }}
+      {{ fields.non_form_errors }}
+      {% for field_form in fields %}
+        {% include "partner_programs/admin/registration_field.html" %}
+      {% empty %}
+        <p>Дополнительных вопросов пока нет.</p>
+      {% endfor %}
+      <div class="form-row registration-actions">
+        <button type="submit" name="action" value="add" class="button">Добавить поле</button>
+        <button type="submit" name="action" value="import" class="button">Применить импорт</button>
+      </div>
+      <p>Импорт заменяет варианты в выбранном поле. Проверьте список и сохраните анкету.</p>
+      <div class="form-row">{{ form.confirm_archive.errors }}{{ form.confirm_archive }} {{ form.confirm_archive.label_tag }}</div>
+    </section>
+    <div class="submit-row registration-actions">
+      <button type="submit" name="action" value="save" class="button">Сохранить черновик</button>
+      <button type="submit" name="action" value="preview" class="button">Предпросмотр</button>
+      <button type="submit" name="action" value="publish" class="button default">Опубликовать анкету</button>
+    </div>
+  </form>
+  {% if preview is not None %}
+    <section class="module aligned" aria-labelledby="registration-preview" id="registration-preview-panel" tabindex="-1">
+      <h2 id="registration-preview">Предпросмотр анкеты участника</h2>
+      {% if form.cleaned_data.mode == 'external' %}
+        {% if state.external_url %}
+          <p>Участник перейдёт по ссылке · {{ state.external_url }}</p>
+        {% else %}
+          <p>Укажите ссылку в основных настройках программы, чтобы опубликовать внешнюю регистрацию.</p>
+        {% endif %}
+      {% else %}
+        <p>Новый участник также укажет имя, фамилию, электронную почту, дату рождения, пароль и даст согласия.</p>
+        <p><label><input type="checkbox" id="registration-preview-mobile"> Ширина телефона</label></p>
+        <div class="registration-preview-body" id="registration-preview-body">
+          {% for field in preview %}
+            <p>
+              {{ field.label_tag }}{% if field.field.required %} <span>Обязательное поле</span>{% endif %}
+              {{ field }}
+              {% if field.help_text %}<span class="help">{{ field.help_text }}</span>{% endif %}
+            </p>
+          {% endfor %}
+          <button type="button" class="button" disabled>Зарегистрироваться</button>
+        </div>
+        <script>
+          document.getElementById("registration-preview-mobile").addEventListener("change", event => {
+            document.getElementById("registration-preview-body").classList.toggle("mobile", event.target.checked);
+          });
+        </script>
+      {% endif %}
+      <script>document.getElementById("registration-preview-panel").focus();</script>
+    </section>
+  {% endif %}
+{% endblock %}

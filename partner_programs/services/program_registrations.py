@@ -103,6 +103,12 @@ def registration_answer_rows(registration, *, labels=None):
 
     if labels is None:
         labels = registration_question_labels(registration.partner_program.data_schema)
+    snapshot = getattr(registration, "registration_schema", None)
+    if snapshot:
+        labels = {
+            field["id"]: field["label"]
+            for field in snapshot.get("fields", [])
+        }
     return [
         {"key": key, "label": labels.get(key), "text": _answer_text(value)}
         for key, value in answers.items()

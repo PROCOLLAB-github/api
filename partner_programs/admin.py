@@ -18,6 +18,7 @@ from partner_programs.admin_publication import (
     NonCaseFieldInlineFormSet,
     ProgramPublicationAdminMixin,
 )
+from partner_programs.admin_registration import ProgramRegistrationAdminMixin
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.organizer_admin import ORGANIZERS_ADMIN_URL, ProgramOrganizersAdminMixin
 from partner_programs.models import (
@@ -503,7 +504,10 @@ class PartnerProgramFieldInline(admin.TabularInline):
 
 @admin.register(PartnerProgram)
 class PartnerProgramAdmin(
-    ProgramPublicationAdminMixin, ProgramCertificatesAdminMixin, ProgramOrganizersAdminMixin,
+    ProgramPublicationAdminMixin,
+    ProgramCertificatesAdminMixin,
+    ProgramOrganizersAdminMixin,
+    ProgramRegistrationAdminMixin,
     admin.ModelAdmin,
 ):
     inlines = [PartnerProgramFieldInline]
@@ -710,6 +714,10 @@ class PartnerProgramAdmin(
                     name=SCOPED_ADMIN_GROUP
                 ).exists()
                 if self.has_change_permission(request, program):
+                    extra_context["program_registration_url"] = reverse(
+                        "admin:partner_programs_partnerprogram_registration",
+                        args=[program.pk],
+                    )
                     extra_context["program_materials_url"] = reverse(
                         ADMIN_MATERIALS, args=[program.pk]
                     )
