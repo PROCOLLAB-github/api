@@ -21,9 +21,9 @@ class OrganizerAdminTests(TestCase):
         cls.outside = create_user(is_staff=True, is_active=True)
         cls.outside.groups.add(group)
         cls.colleague = create_user(is_active=True)
-        cls.program = create_partner_program(draft=True)
+        cls.program = create_partner_program(pk=22, draft=True)
         cls.program.managers.add(cls.manager)
-        cls.other = create_partner_program()
+        cls.other = create_partner_program(pk=23)
         cls.other.managers.add(cls.outside)
 
     def setUp(self):
@@ -122,3 +122,32 @@ class OrganizerAdminTests(TestCase):
         self.assertNotContains(
             self.client.get(self.url), self.colleague.email, status_code=403
         )
+
+    def test_https_admin_removal_without_origin_uses_same_origin_referer(self):
+        self.program.managers.add(self.colleague)
+        browser = Client(enforce_csrf_checks=True)
+        browser.force_login(self.manager)
+        page = browser.get(self.url, secure=True)
+        self.assertContains(page, self.colleague.email)
+        self.assertEqual(page["Referrer-Policy"], "same-origin")
+        data = {
+            "action": "remove",
+            "target_id": self.colleague.pk,
+            "revision": page.context["snapshot"]["revision"],
+            "csrfmiddlewaretoken": browser.cookies["csrftoken"].value,
+        }
+        origin = "https://testserver"
+        for headers in ({}, {"HTTP_REFERER": "https://other.example/"}):
+            with self.subTest(headers=headers):
+                denied = browser.post(self.url, data, secure=True, **headers)
+                self.assertEqual(denied.status_code, 403)
+                self.assertTrue(self.program.is_manager(self.colleague))
+
+        result = browser.post(
+            self.url, data, secure=True, HTTP_REFERER=origin + self.url, follow=True
+        )
+        self.assertRedirects(result, self.url)
+        self.assertContains(result, "Доступ организатора снят.")
+        self.assertNotContains(result, self.colleague.email)
+        self.assertFalse(self.program.is_manager(self.colleague))
+        self.assertTrue(self.program.is_manager(self.manager))
