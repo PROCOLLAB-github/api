@@ -52,7 +52,7 @@ def get_export_program(user, program_id, source):
 def participant_export_rows(program_id, search="", *, source=CABINET_SOURCE):
     rows = registration_queryset().filter(partner_program_id=program_id).select_related("partner_program").only(
         "id", "user_id", "partner_program_id", "datetime_created", "partner_program__data_schema",
-        "partner_program_data", "user__first_name", "user__last_name", "user__patronymic",
+        "partner_program_data", "registration_schema", "user__first_name", "user__last_name", "user__patronymic",
         "user__email", "user__birthday", "user__city", "user__region", "user__last_activity",
     )
     rows = search_registrations(rows, search)

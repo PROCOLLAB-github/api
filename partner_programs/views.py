@@ -1,6 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import Exists, OuterRef
+from django.db.models.fields.json import KeyTextTransform
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from drf_yasg.utils import swagger_auto_schema
@@ -97,7 +98,9 @@ class PartnerProgramList(generics.ListCreateAPIView):
         program.managers.add(actor)
 
     def get_queryset(self):
-        base_qs = super().get_queryset()
+        base_qs = super().get_queryset().annotate(
+            published_registration_mode=KeyTextTransform("mode", "registration_config__published")
+        )
         participating_flag = self.request.query_params.get("participating")
         if not participating_flag:
             qs = base_qs
@@ -126,7 +129,9 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
         "materials",
         "managers",
         "courses",
-    ).all()
+    ).annotate(
+        published_registration_mode=KeyTextTransform("mode", "registration_config__published")
+    )
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     serializer_class = PartnerProgramForUnregisteredUserSerializer
 

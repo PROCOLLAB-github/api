@@ -15,6 +15,10 @@ from partner_programs.certificate_models import (  # noqa: F401
     ProgramCertificateConfig,
 )
 from partner_programs.constants import get_default_data_schema
+from partner_programs.registration_models import (  # noqa: F401
+    PendingProgramRegistration,
+    ProgramRegistration,
+)
 from projects.models import Project
 
 User = get_user_model()
@@ -1350,6 +1354,9 @@ class PartnerProgramUserProfile(models.Model):
     )
     datetime_created = models.DateTimeField(auto_now_add=True)
     datetime_updated = models.DateTimeField(auto_now=True)
+
+    registration_schema = models.JSONField(default=dict, blank=True, editable=False)
+    registration_region = models.CharField(max_length=255, default="", blank=True, editable=False)
 
     class Meta:
         verbose_name = "Профиль"

@@ -12,6 +12,7 @@ from partner_programs.models import (
     PartnerProgramFieldValue,
     PartnerProgramMaterial,
 )
+from partner_programs.services.native_registration import public_link
 from projects.models import Project
 from projects.validators import validate_project
 
@@ -65,6 +66,11 @@ class PartnerProgramListSerializer(serializers.ModelSerializer):
     )
     is_user_liked = serializers.SerializerMethodField(method_name="get_is_user_liked")
     is_user_member = serializers.SerializerMethodField(method_name="get_is_user_member")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        data["registration_link"] = public_link(instance)
+        return data
 
     def _get_user(self):
         user = self.context.get("user")
@@ -131,6 +137,8 @@ class PartnerProgramBaseSerializerMixin(serializers.ModelSerializer):
     materials = serializers.SerializerMethodField()
     is_user_manager = serializers.SerializerMethodField()
     courses = serializers.SerializerMethodField()
+    registration_link = serializers.SerializerMethodField()
+    get_registration_link = staticmethod(public_link)
     application_policy = PartnerProgramApplicationPolicySerializer(
         source="*",
         read_only=True,

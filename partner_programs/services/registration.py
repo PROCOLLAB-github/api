@@ -4,6 +4,7 @@ from django.utils import timezone
 
 from partner_programs.helpers import date_to_iso
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
+from partner_programs.services.native_registration import native_published
 from vacancy.mapping import MessageTypeEnum, UserProgramRegisterParams
 from vacancy.tasks import send_email
 
@@ -37,6 +38,8 @@ def _send_program_registration_email(user, program: PartnerProgram) -> None:
 
 def _lock_registration_program(program):
     program = PartnerProgram.objects.select_for_update().get(pk=program.pk)
+    if native_published(program):
+        raise ProgramRegistrationError("Регистрация проходит через встроенную анкету программы.")
     if program.launch_managed and (
         program.draft
         or program.datetime_registration_ends is None

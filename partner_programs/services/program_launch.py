@@ -24,6 +24,7 @@ from partner_programs.program_dates import (
 )
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import is_evaluation_manager
+from partner_programs.services.native_registration import config_for, native_published, public_link
 from project_rates.workspace import WorkspaceConflict
 
 BASIC_FIELDS = (
@@ -228,6 +229,8 @@ def save_cases(pk, user, data):
 
 
 def _registration_problem(program):
+    if native_published(program):
+        return None
     try:
         URLValidator(schemes=("http", "https"))(program.registration_link)
         if not urlsplit(program.registration_link).hostname:
@@ -271,7 +274,9 @@ def readiness_data(program):
             "Регистрация",
             "registration",
             _registration_problem(program),
-            "Ссылка на форму регистрации сохранена.",
+            "Встроенная анкета опубликована."
+            if native_published(program)
+            else "Ссылка на форму регистрации сохранена.",
         ),
     ]
     if program.program_format == "case_championship":
@@ -284,7 +289,9 @@ def readiness_data(program):
                 "Кейсы сохранены.",
             )
         )
+    registration_config = config_for(program)
     version = [
+        registration_config.published_version if registration_config else 0,
         program.draft,
         program.datetime_updated,
         cases,
@@ -322,7 +329,7 @@ def readiness_data(program):
         "can_publish": program.draft and not blockers,
         "links": {
             "program": f"{origin}/office/program/{program.pk}",
-            "registration": None if program.draft else program.registration_link,
+            "registration": None if program.draft else public_link(program),
         },
     }
 

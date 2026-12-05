@@ -28,6 +28,13 @@ from partner_programs.evaluation_views import (
     ProgramEvaluationListView,
 )
 from partner_programs.launch_visibility import program_view
+from partner_programs.registration_views import (
+    PublicRegistrationActionView,
+    PublicRegistrationView,
+    RegistrationImportView,
+    RegistrationPublishView,
+    RegistrationSettingsView,
+)
 from partner_programs.organizer_views import (
     OrganizerAccessView,
     OrganizerInvitationActionView,
@@ -114,6 +121,11 @@ urlpatterns = [
     path("drafts/", ProgramDraftCreateView.as_view()),
     path("managed-launch/", ManagedLaunchProgramsView.as_view()),
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
+    path("<int:pk>/management/registration/", RegistrationSettingsView.as_view()),
+    path("<int:pk>/management/registration/publish/", RegistrationPublishView.as_view()),
+    path("<int:pk>/management/registration/import/", RegistrationImportView.as_view()),
+    path("<int:pk>/registration/", PublicRegistrationView.as_view()),
+    path("<int:pk>/registration/<str:action>/", PublicRegistrationActionView.as_view()),
     path(
         "organizer-invitations/<str:token>/",
         PublicOrganizerInvitationView.as_view(),
