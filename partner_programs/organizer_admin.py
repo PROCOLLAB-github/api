@@ -148,5 +148,6 @@ class ProgramOrganizersAdminMixin:
             },
             status=status,
         )
-        response["Referrer-Policy"] = "no-referrer"
+        # Django checks the Referer on HTTPS form submissions without Origin.
+        response["Referrer-Policy"] = "same-origin"
         return response
