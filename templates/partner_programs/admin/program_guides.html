@@ -1,0 +1,31 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Главная</a> &rsaquo;
+    <a href="{% url 'admin:partner_programs_partnerprogram_changelist' %}">Программы</a> &rsaquo;
+    <a href="{{ change_url }}">{{ program.name }}</a> &rsaquo; Инструкции организатора
+  </div>
+{% endblock %}
+
+{% block content %}
+  {% if invalid_guide %}
+    <p class="errornote" role="alert">Инструкция с таким идентификатором не найдена.</p>
+  {% endif %}
+  {% for guide in state.guides %}
+    <details class="module">
+      <summary>{{ guide.title }}{% if guide.id in state.seen %} · Просмотрено{% endif %}</summary>
+      <ol>
+        {% for step in guide.steps %}
+          <li><strong>{{ step.title }}</strong><p>{{ step.body }}</p></li>
+        {% endfor %}
+      </ol>
+      {% if guide.id not in state.seen %}
+        <form method="post">
+          {% csrf_token %}
+          <button type="submit" class="button" name="guide" value="{{ guide.id }}">Отметить как просмотренную</button>
+        </form>
+      {% endif %}
+    </details>
+  {% endfor %}
+{% endblock %}
