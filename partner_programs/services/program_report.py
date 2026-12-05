@@ -158,16 +158,11 @@ def build_program_report(program):
                 ],
             )
             seen.add(user.pk)
-        schema = (
-            getattr(profile, "registration_schema", program.data_schema)
-            if isinstance(
-                getattr(profile, "registration_schema", program.data_schema), dict
-            )
-            else {}
-        )
+        schema = profile.registration_schema or program.data_schema
+        schema_fields = schema.get("fields") if isinstance(schema, dict) else None
         fields = {
             field["id"]: field.get("label", field["id"])
-            for field in schema.get("fields", [])
+            for field in schema_fields or []
             if isinstance(field, dict) and "id" in field
         }
         data = (

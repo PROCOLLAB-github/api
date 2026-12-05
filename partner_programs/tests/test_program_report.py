@@ -128,6 +128,23 @@ class ProgramReportTests(TestCase):
         self.assertNotIn("Чужая анкета", str(answers))
         self.assertEqual(book["Анкеты"]["F2"].data_type, "s")
 
+    def test_registration_labels_use_each_response_schema(self):
+        self.program.data_schema = {
+            "fields": [{"id": "why", "label": "Вопрос внешней анкеты"}],
+        }
+        self.program.save(update_fields=["data_schema"])
+        legacy = create_program_member(self.program, data={"why": "Прежний ответ"})
+        native = create_program_member(self.program, data={"why": "Новый ответ"})
+        native.registration_schema = {
+            "mode": "native",
+            "fields": [{"id": "why", "label": "Вопрос на момент регистрации"}],
+        }
+        native.save(update_fields=["registration_schema"])
+
+        answers = {row[0]: row[4:] for row in rows(self.report(), "Анкеты")}
+        self.assertEqual(answers[legacy.pk], ("Вопрос внешней анкеты", "Прежний ответ"))
+        self.assertEqual(answers[native.pk], ("Вопрос на момент регистрации", "Новый ответ"))
+
     def test_scores_zero_comments_assignments_and_cross_program_isolation(self):
         Criteria.objects.filter(partner_program=self.program).delete()
         numeric = Criteria.objects.create(
