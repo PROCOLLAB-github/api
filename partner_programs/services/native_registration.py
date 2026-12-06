@@ -154,6 +154,8 @@ def answered_field_ids(program):
 
 
 def settings_data(program, *, answered=None):
+    from partner_programs.services.external_registration import connection_data
+
     config = config_for(program)
     return {
         "program_draft": program.draft,
@@ -165,6 +167,7 @@ def settings_data(program, *, answered=None):
         "link": public_link(program),
         "external_status": "connected" if program.registration_link else "not_connected",
         "external_url": program.registration_link or "",
+        "connection": connection_data(program),
         "answered_field_ids": sorted(
             answered if answered is not None else answered_field_ids(program)
         ),

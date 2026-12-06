@@ -17,6 +17,7 @@ from partner_programs.certificate_models import (  # noqa: F401
 from partner_programs.constants import get_default_data_schema
 from partner_programs.registration_models import (  # noqa: F401
     PendingProgramRegistration,
+    RegistrationConnectionRequest,
     ProgramRegistration,
 )
 from projects.models import Project
