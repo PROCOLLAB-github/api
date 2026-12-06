@@ -19,6 +19,7 @@ from partner_programs.admin_publication import (
     ProgramPublicationAdminMixin,
 )
 from partner_programs.admin_registration import ProgramRegistrationAdminMixin
+from partner_programs.registration_connection_admin import RegistrationConnectionAdminMixin
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.organizer_admin import ORGANIZERS_ADMIN_URL, ProgramOrganizersAdminMixin
 from partner_programs.models import (
@@ -509,6 +510,7 @@ class PartnerProgramAdmin(
     ProgramCertificatesAdminMixin,
     ProgramOrganizersAdminMixin,
     ProgramRegistrationAdminMixin,
+    RegistrationConnectionAdminMixin,
     ProgramGuideAdminMixin,
     admin.ModelAdmin,
 ):

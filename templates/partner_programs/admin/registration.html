@@ -26,6 +26,7 @@
 
 {% block content %}
   <p><a href="{{ launch_url }}">Настройки и публикация программы</a></p>
+  <p><a href="{% url 'admin:partner_programs_partnerprogram_registration_connection' program.pk %}">Подключение внешней формы</a></p>
   <section class="module aligned" aria-labelledby="registration-status">
     <h2 id="registration-status">Статус анкеты</h2>
     {% if state.published %}

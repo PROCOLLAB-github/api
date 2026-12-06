@@ -1,0 +1,52 @@
+{% extends "admin/base_site.html" %}
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Главная</a> &rsaquo;
+    <a href="{{ editor_url }}">Регистрация · {{ program.name }}</a> &rsaquo; Подключение внешней формы
+  </div>
+{% endblock %}
+
+{% block content %}
+  <section class="module" aria-labelledby="external-registration-status">
+    <h2 id="external-registration-status">Статус подключения</h2>
+    <p>{% if program.registration_link %}Текущая внешняя ссылка: {{ program.registration_link }}{% else %}Внешняя ссылка пока не задана.{% endif %}</p>
+    {% if connection %}
+      <dl>
+        <dt>Запрос</dt><dd>{{ connection.get_status_display }} · {{ connection.created_at }}</dd>
+        <dt>Сайт мероприятия</dt><dd>{{ connection.website_url }}</dd>
+        {% if connection.approved_url %}
+          <dt>Подключённая форма</dt><dd>{{ connection.approved_url }}</dd>
+        {% endif %}
+      </dl>
+    {% else %}
+      <p>Запросов пока нет.</p>
+    {% endif %}
+  </section>
+  <section class="module" aria-labelledby="external-registration-request">
+    <h2 id="external-registration-request">Запрос на подключение</h2>
+    <p>Действующая ссылка сохраняется до подтверждения подключения администратором.</p>
+    <form method="post">
+      {% csrf_token %}
+      {{ request_form.as_p }}
+      <div class="submit-row"><button type="submit" class="button" name="action" value="request">Отправить запрос</button></div>
+    </form>
+  </section>
+  {% if approval_form %}
+    <section class="module" aria-labelledby="external-registration-approval">
+      <h2 id="external-registration-approval">Подключение формы</h2>
+      <p>Укажите адрес формы, на который должны переходить участники при внешней регистрации.</p>
+      <form method="post">
+        {% csrf_token %}
+        {{ approval_form.as_p }}
+        <div class="submit-row"><button type="submit" class="button" name="action" value="approve">Подключить форму</button></div>
+      </form>
+    </section>
+  {% endif %}
+{% endblock %}

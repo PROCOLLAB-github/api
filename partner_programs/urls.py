@@ -28,6 +28,7 @@ from partner_programs.evaluation_views import (
     ProgramEvaluationListView,
 )
 from partner_programs.launch_visibility import program_view
+from partner_programs.registration_connection_views import RegistrationConnectionView
 from partner_programs.registration_views import (
     PublicRegistrationActionView,
     PublicRegistrationView,
@@ -124,6 +125,11 @@ urlpatterns = [
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
     path("<int:pk>/management/help-state/", ManagementHelpStateView.as_view(), name="management-help-state"),
     path("<int:pk>/management/registration/", RegistrationSettingsView.as_view()),
+    path(
+        "<int:pk>/management/registration/connection/",
+        RegistrationConnectionView.as_view(),
+        name="management-registration-connection",
+    ),
     path("<int:pk>/management/registration/publish/", RegistrationPublishView.as_view()),
     path("<int:pk>/management/registration/import/", RegistrationImportView.as_view()),
     path("<int:pk>/registration/", PublicRegistrationView.as_view()),
