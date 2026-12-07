@@ -399,6 +399,13 @@ ANYMAIL = {
     },
 }
 
+PROGRAM_REGISTRATION_REQUEST_EMAILS = extend_with_env_list(
+    [], config("PROGRAM_REGISTRATION_REQUEST_EMAILS", default="", cast=str)
+)
+PROGRAM_REGISTRATION_ADMIN_ORIGIN = config(
+    "PROGRAM_REGISTRATION_ADMIN_ORIGIN", default="https://api.procollab.ru", cast=str
+)
+
 EMAIL_USER = config("EMAIL_USER", cast=str, default="example@mail.ru")
 
 SELECTEL_ACCOUNT_ID = config("SELECTEL_ACCOUNT_ID", cast=str, default="123456")

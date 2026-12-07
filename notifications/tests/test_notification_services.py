@@ -123,6 +123,11 @@ class NotificationServiceTests(TestCase):
             self.create(
                 notification_type=notification_type,
                 event_key="type:" + str(index),
+                action_url=(
+                    "/admin/partner_programs/partnerprogram/1/registration/connection/"
+                    if notification_type == Notification.Type.REGISTRATION_CONNECTION_REQUESTED
+                    else "/office/program/1"
+                ),
             )
 
         self.assertEqual(Notification.objects.count(), len(Notification.Type.choices))

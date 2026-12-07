@@ -14,8 +14,8 @@ from partner_programs.services.external_registration import (
     approve_connection,
     can_approve,
     request_connection,
+    review_programs,
 )
-from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 
 
 CONNECTION_ADMIN_URL = "admin:partner_programs_partnerprogram_registration_connection"
@@ -157,12 +157,7 @@ class RegistrationConnectionQueue(admin.ModelAdmin):
 
     def get_queryset(self, request):
         rows = super().get_queryset(request).select_related("program")
-        if (
-            not request.user.is_superuser
-            and request.user.groups.filter(name=SCOPED_ADMIN_GROUP).exists()
-        ):
-            return rows.filter(program__managers=request.user)
-        return rows
+        return rows.filter(program__in=review_programs(request.user))
 
     def has_view_permission(self, request, obj=None):
         return (

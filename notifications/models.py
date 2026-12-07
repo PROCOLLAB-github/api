@@ -4,6 +4,10 @@ from django.db import models
 
 class Notification(models.Model):
     class Type(models.TextChoices):
+        REGISTRATION_CONNECTION_REQUESTED = (
+            "registration_connection_requested",
+            "Запрос на подключение формы",
+        )
         PROGRAM_ATTENTION_REMINDER = (
             "program_attention_reminder",
             "Напоминание по программе",
@@ -52,6 +56,7 @@ class Notification(models.Model):
         SYSTEM = "system", "Система"
 
     TYPE_CATEGORY = {
+        Type.REGISTRATION_CONNECTION_REQUESTED: Category.PROGRAM,
         Type.PROGRAM_ATTENTION_REMINDER: Category.PROGRAM,
         Type.PROJECT_INVITE_CREATED: Category.PROJECT,
         Type.PROJECT_INVITE_ACCEPTED: Category.PROJECT,

@@ -193,3 +193,19 @@ def send_program_registration_confirmation(pending_id, generation):
     except Exception:
         rows.update(delivery_status="failed")
         raise
+
+
+
+@app.task(ignore_result=True)
+def dispatch_registration_connection_emails():
+    from partner_programs.services.registration_connection_notices import pending_email_ids
+
+    for pk in pending_email_ids():
+        send_registration_connection_email.delay(pk)
+
+
+@app.task(ignore_result=True)
+def send_registration_connection_email(pk):
+    from partner_programs.services.registration_connection_notices import deliver_email
+
+    deliver_email(pk)

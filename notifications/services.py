@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable
 from urllib.parse import urlsplit
 
@@ -6,10 +7,17 @@ from django.db import transaction
 from notifications.models import Notification
 
 
-def _validate_action_url(action_url: str | None) -> str | None:
+def _validate_action_url(action_url: str | None, notification_type: str) -> str | None:
     """Разрешает только внутренние маршруты office, сформированные backend-кодом."""
     if action_url is None:
         return None
+    if notification_type == Notification.Type.REGISTRATION_CONNECTION_REQUESTED:
+        if not re.fullmatch(
+            r"/admin/partner_programs/partnerprogram/[1-9][0-9]*/registration/connection/",
+            action_url,
+        ):
+            raise ValueError("Ожидается путь к запросу на подключение формы.")
+        return action_url
     parsed = urlsplit(action_url)
     if (
         parsed.scheme
@@ -43,7 +51,7 @@ def _notification_defaults(
         "title": title,
         "message": message,
         "image_url": image_url,
-        "action_url": _validate_action_url(action_url),
+        "action_url": _validate_action_url(action_url, notification_type),
     }
 
 
