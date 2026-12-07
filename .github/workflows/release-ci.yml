@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: choice
-        options: [inspect, verify]
+        options: [inspect, deploy, verify]
         required: true
 jobs:
   verify:
@@ -41,6 +41,58 @@ jobs:
                 echo "$service: $file matches-live-head=$([ "$deployed" != "$baseline" ] || echo yes) matches-live-worktree=$([ "$deployed" != "$working" ] || echo yes) matches-live-target=$([ "$deployed" != "$expected" ] || echo yes)"
               done
             done
+      - name: Deploy the tested API image with the existing Compose file
+        if: inputs.mode == 'deploy'
+        uses: garygrossgarten/github-action-ssh@release
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          command: |
+            set -eu
+            cd /home/app/procollab-backend
+            as_owner() { if [ "$(id -un)" = 'app' ]; then "$@"; else sudo -u app "$@"; fi; }
+            target=cc8831f4ed15d152256ecf1fdec6054041851cea
+            expected_compose="$(as_owner git rev-parse "$target:docker-compose.prod-ci.yml")"
+            actual_compose="$(as_owner git hash-object --path docker-compose.prod-ci.yml docker-compose.prod-ci.yml)"
+            test "$actual_compose" = "$expected_compose"
+
+            export IMAGE_TAG=prod-registration-notices-cc8831f
+            repository=ghcr.io/procollab-github/api
+            expected_digest="$repository@sha256:38fe8eaddcc745621d7de11a22519e60fd8e2b908583ed52c0fa723985655746"
+            compose() { docker compose -f docker-compose.prod-ci.yml -p prod "$@"; }
+            compose config >/dev/null
+            compose pull web celerys
+            docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repository:$IMAGE_TAG" | grep -Fxq "$expected_digest"
+
+            recipients='${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}'
+            address='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+            printf '%s\n' "$recipients" | grep -Eq "^$address(,$address){2}$"
+            digest="$(printf '%s' "$recipients" | tr '[:upper:]' '[:lower:]' | tr ',' '\n' | LC_ALL=C sort | paste -sd ',' - | tr -d '\n' | sha256sum | cut -d ' ' -f 1)"
+            test "$digest" = 'd3a9016f23504a94f424d8a8060cd47ca2de143d92fd3bbf2d4adb91d215d8d7'
+
+            staged="$(mktemp .env.release-next.XXXXXXXX)"
+            trap 'rm -f -- "$staged"' EXIT
+            cp -p .env "$staged"
+            awk '!/^PROGRAM_REGISTRATION_REQUEST_EMAILS=/' .env > "$staged"
+            printf '%s\n' "PROGRAM_REGISTRATION_REQUEST_EMAILS=$recipients" >> "$staged"
+
+            compose run --rm --no-deps -T web python manage.py migrate --noinput
+            mv -f -- "$staged" .env
+            compose up -d --no-deps --force-recreate web celerys
+
+            for attempt in $(seq 1 24); do
+              root_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/ || true)"
+              admin_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/admin/login/ || true)"
+              if [ "$root_status" = 401 ] && [ "$admin_status" = 200 ]; then break; fi
+              sleep 5
+            done
+            test "$root_status" = 401
+            test "$admin_status" = 200
+            echo "API and admin smoke checks passed"
+            ping="$(compose exec -T celerys celery -A procollab inspect ping --timeout=15)"
+            printf '%s\n' "$ping" | grep -q 'pong'
+            echo "Celery check passed"
       - name: Read effective recipients from production containers
         if: inputs.mode == 'verify'
         uses: garygrossgarten/github-action-ssh@release
