@@ -43,5 +43,10 @@ app.conf.beat_schedule["program_certificates"] = {
     "schedule": crontab(minute="*"),
 }
 
+app.conf.beat_schedule["registration_connection_emails"] = {
+    "task": "partner_programs.tasks.dispatch_registration_connection_emails",
+    "schedule": crontab(minute="*"),
+}
+
 if __name__ == "__main__":
     app.start()

@@ -4,7 +4,8 @@ from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from partner_programs.models import RegistrationConnectionRequest
+from partner_programs.models import PartnerProgram, RegistrationConnectionRequest
+from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.services.program_launch import managed_program
 from project_rates.workspace import WorkspaceConflict
 
@@ -15,6 +16,15 @@ APPROVAL_PERMISSION = "partner_programs.change_registrationconnectionrequest"
 
 def can_approve(user):
     return user.is_active and user.is_staff and user.has_perm(APPROVAL_PERMISSION)
+
+
+def review_programs(user):
+    programs = PartnerProgram.objects.all()
+    if not can_approve(user) or not user.has_perm("partner_programs.change_partnerprogram"):
+        return programs.none()
+    if not user.is_superuser and user.groups.filter(name=SCOPED_ADMIN_GROUP).exists():
+        return programs.filter(managers=user)
+    return programs
 
 
 def connection_data(program):
@@ -64,7 +74,10 @@ def request_connection(pk, user, *, url, comment="", contact=""):
     if previous:
         previous.status = Request.Status.SUPERSEDED
         previous.save(update_fields=["status"])
-    Request.objects.create(program=program, requested_by=user, **request_data)
+    request = Request.objects.create(program=program, requested_by=user, **request_data)
+    from partner_programs.services.registration_connection_notices import record_notices
+
+    record_notices(request)
     return program
 
 

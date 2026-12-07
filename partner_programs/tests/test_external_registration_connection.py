@@ -5,6 +5,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from notifications.models import Notification
 from partner_programs.models import (
     PartnerProgramUserProfile,
     ProgramRegistration,
@@ -229,6 +230,13 @@ class ExternalConnectionTests(TestCase):
         self.assertRedirects(sent, self.admin_url, fetch_redirect_response=False)
         self.assertEqual(
             self.api.get(self.settings_url).data["connection"]["status"], "requested"
+        )
+        self.assertTrue(
+            Notification.objects.filter(
+                recipient=self.reviewer,
+                type=Notification.Type.REGISTRATION_CONNECTION_REQUESTED,
+                action_url=self.admin_url,
+            ).exists()
         )
 
     def test_scoped_reviewer_can_find_only_own_program_requests_in_queue(self):

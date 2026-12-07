@@ -53,6 +53,24 @@ class PendingProgramRegistration(models.Model):
         ]
 
 
+class RegistrationConnectionEmail(models.Model):
+    request = models.ForeignKey("RegistrationConnectionRequest", on_delete=models.CASCADE)
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True, blank=True,
+    )
+    address = models.EmailField()
+    attempts = models.PositiveSmallIntegerField(default=0)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    sent_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["request", "address"], name="unique_connection_notice_email",
+            )
+        ]
+
+
 class RegistrationConnectionRequest(models.Model):
     class Status(models.TextChoices):
         REQUESTED = "requested", "Запрос отправлен"

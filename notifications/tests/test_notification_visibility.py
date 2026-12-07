@@ -23,6 +23,7 @@ class AngularNotificationTypesTests(SimpleTestCase):
         self.assertEqual(
             set(ANGULAR_NOTIFICATION_TYPES),
             {
+                Notification.Type.REGISTRATION_CONNECTION_REQUESTED,
                 Notification.Type.PROGRAM_ATTENTION_REMINDER,
                 Notification.Type.PROJECT_INVITE_CREATED,
                 Notification.Type.PROJECT_INVITE_ACCEPTED,
