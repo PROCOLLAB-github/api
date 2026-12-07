@@ -1,17 +1,11 @@
-name: Verify production registration recipients
+name: Preserve production checkout changes
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        type: choice
-        options: [inspect, deploy, verify]
-        required: true
 jobs:
-  verify:
+  checkout-preflight:
     runs-on: ubuntu-latest
     steps:
-      - name: Inspect changed notification source files on production
-        if: inputs.mode == 'inspect'
+      - name: Save server-local changes and verify the standard checkout
         uses: garygrossgarten/github-action-ssh@release
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -21,120 +15,53 @@ jobs:
             set -eu
             cd /home/app/procollab-backend
             as_owner() { if [ "$(id -un)" = 'app' ]; then "$@"; else sudo -u app "$@"; fi; }
+            running() { docker ps -q --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$1"; }
+            baseline=fa0392c0f26849ba42d67ee27fb345d0be93aeae
             target=cc8831f4ed15d152256ecf1fdec6054041851cea
-            as_owner git rev-parse HEAD
-            as_owner git status --short --untracked-files=no
-            as_owner git diff --name-only HEAD
-            for service in web celerys; do
-              container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$service")"
-              test -n "$container"
-              docker inspect --format '{{.Config.Image}}' "$container"
-              for file in notifications/events.py notifications/migrations/0003_notification_image_url.py notifications/serializers.py notifications/services.py; do
-                deployed="$(docker exec "$container" python -c 'from pathlib import Path; import hashlib,sys; p=Path("/procollab")/sys.argv[1]; raw=p.read_bytes() if p.is_file() else None; print(hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\x00"+raw).hexdigest() if raw is not None else "absent")' "$file")"
-                baseline="$(as_owner git rev-parse --verify "HEAD:$file" 2>/dev/null || echo absent)"
-                expected="$(as_owner git rev-parse --verify "$target:$file" 2>/dev/null || echo absent)"
-                if [ -f "$file" ]; then
-                  working="$(as_owner git hash-object --path "$file" "$file")"
-                else
-                  working=absent
-                fi
-                echo "$service: $file matches-live-head=$([ "$deployed" != "$baseline" ] || echo yes) matches-live-worktree=$([ "$deployed" != "$working" ] || echo yes) matches-live-target=$([ "$deployed" != "$expected" ] || echo yes)"
-              done
+            backup_ref=refs/heads/backup/prod-notification-edits-20261208
+            paths='docs/notifications-api.md notifications/events.py notifications/migrations/0003_notification_image_url.py notifications/serializers.py notifications/services.py notifications/tests/test_notification_images.py notifications/tests/test_notification_services.py notifications/tests/test_notifications_api.py'
+
+            test "$(as_owner git rev-parse HEAD)" = "$baseline"
+            as_owner git fetch --all --tags --prune
+            test "$(as_owner git rev-parse origin/master)" = "$target"
+            test -z "$(as_owner git ls-tree --name-only "$target" -- .env)"
+            as_owner git diff --quiet "$baseline" "$target" -- docker-compose.prod-ci.yml
+            if as_owner git show-ref --verify --quiet "$backup_ref"; then
+              echo "Local backup ref already exists"
+              exit 1
+            fi
+            test "$(as_owner git status --porcelain --untracked-files=no | wc -l)" -eq 8
+            for file in $paths; do
+              test -n "$(as_owner git status --porcelain -- "$file")"
             done
-      - name: Deploy the tested API image with the existing Compose file
-        if: inputs.mode == 'deploy'
-        uses: garygrossgarten/github-action-ssh@release
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          password: ${{ secrets.SERVER_PASSWORD }}
-          command: |
-            set -eu
-            cd /home/app/procollab-backend
-            as_owner() { if [ "$(id -un)" = 'app' ]; then "$@"; else sudo -u app "$@"; fi; }
-            target=cc8831f4ed15d152256ecf1fdec6054041851cea
-            expected_compose="$(as_owner git rev-parse "$target:docker-compose.prod-ci.yml")"
-            actual_compose="$(as_owner git hash-object --path docker-compose.prod-ci.yml docker-compose.prod-ci.yml)"
-            test "$actual_compose" = "$expected_compose"
+            web_before="$(running web)"
+            celery_before="$(running celerys)"
+            test -n "$web_before"
+            test -n "$celery_before"
+            env_before="$(sha256sum .env | cut -d ' ' -f 1)"
 
-            export IMAGE_TAG=prod-registration-notices-cc8831f
-            repository=ghcr.io/procollab-github/api
-            expected_digest="$repository@sha256:38fe8eaddcc745621d7de11a22519e60fd8e2b908583ed52c0fa723985655746"
-            compose() { docker compose -f docker-compose.prod-ci.yml -p prod "$@"; }
-            compose config >/dev/null
-            compose pull web celerys
-            docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repository:$IMAGE_TAG" | grep -Fxq "$expected_digest"
-
-            recipients='${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}'
-            address='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
-            printf '%s\n' "$recipients" | grep -Eq "^$address(,$address){2}$"
-            digest="$(printf '%s' "$recipients" | tr '[:upper:]' '[:lower:]' | tr ',' '\n' | LC_ALL=C sort | paste -sd ',' - | tr -d '\n' | sha256sum | cut -d ' ' -f 1)"
-            test "$digest" = 'd3a9016f23504a94f424d8a8060cd47ca2de143d92fd3bbf2d4adb91d215d8d7'
-
-            staged="$(mktemp .env.release-next.XXXXXXXX)"
-            trap 'rm -f -- "$staged"' EXIT
-            cp -p .env "$staged"
-            awk '!/^PROGRAM_REGISTRATION_REQUEST_EMAILS=/' .env > "$staged"
-            printf '%s\n' "PROGRAM_REGISTRATION_REQUEST_EMAILS=$recipients" >> "$staged"
-
-            compose run --rm --no-deps -T web python manage.py migrate --noinput
-            mv -f -- "$staged" .env
-            compose up -d --no-deps --force-recreate web celerys
-
-            for attempt in $(seq 1 24); do
-              root_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/ || true)"
-              admin_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/admin/login/ || true)"
-              if [ "$root_status" = 401 ] && [ "$admin_status" = 200 ]; then break; fi
-              sleep 5
+            as_owner git stash push --message 'Preserve eight production notification changes before restoring standard checkout' -- $paths
+            saved="$(as_owner git rev-parse --verify refs/stash)"
+            test "$(as_owner git rev-parse "$saved^1")" = "$baseline"
+            test "$(as_owner git diff --name-only "$baseline" "$saved" -- | wc -l)" -eq 8
+            for file in $paths; do
+              test -n "$(as_owner git diff --name-only "$baseline" "$saved" -- "$file")"
             done
-            test "$root_status" = 401
-            test "$admin_status" = 200
-            echo "API and admin smoke checks passed"
-            ping="$(compose exec -T celerys celery -A procollab inspect ping --timeout=15)"
-            printf '%s\n' "$ping" | grep -q 'pong'
-            echo "Celery check passed"
-      - name: Read effective recipients from production containers
-        if: inputs.mode == 'verify'
-        uses: garygrossgarten/github-action-ssh@release
-        with:
-          host: ${{ secrets.SERVER_HOST }}
-          username: ${{ secrets.SERVER_USER }}
-          password: ${{ secrets.SERVER_PASSWORD }}
-          command: |
-            set -eu
-            cd /home/app/procollab-backend
-            for service in web celerys; do
-              container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$service")"
-              test -n "$container"
-              case "$(docker inspect --format '{{.Config.Image}}' "$container")" in
-                *:prod-registration-notices-cc8831f) ;;
-                *) echo "Unexpected image for $service"; exit 1 ;;
-              esac
-              docker exec "$container" python manage.py shell -c '
-            import hashlib
-            from django.conf import settings
-            from django.core.validators import validate_email
-            addresses = [value.strip().lower() for value in settings.PROGRAM_REGISTRATION_REQUEST_EMAILS]
-            if len(addresses) != 3 or len(set(addresses)) != 3:
-                raise SystemExit("Expected exactly three distinct configured recipients")
-            for address in addresses:
-                validate_email(address)
-            digest = hashlib.sha256(",".join(sorted(addresses)).encode()).hexdigest()
-            if digest != "d3a9016f23504a94f424d8a8060cd47ca2de143d92fd3bbf2d4adb91d215d8d7":
-                raise SystemExit("Configured recipients differ from the approved list")
-            print("Exactly three approved recipients configured")
-            '
-              echo "$service: recipient check passed"
-            done
-            web_container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter label=com.docker.compose.service=web)"
-            docker exec "$web_container" python manage.py shell -c '
-            from django.conf import settings
-            from partner_programs.models import RegistrationConnectionEmail
-            from partner_programs.services.registration_connection_notices import MAX_ATTEMPTS
-            from django.db.models.functions import Lower
-            approved = [value.strip().lower() for value in settings.PROGRAM_REGISTRATION_REQUEST_EMAILS]
-            count = RegistrationConnectionEmail.objects.filter(finished_at__isnull=True, attempts__lt=MAX_ATTEMPTS).annotate(normalized_address=Lower("address")).exclude(normalized_address__in=approved).count()
-            print(f"Pending emails outside approved recipients: {count}")
-            if count:
-                raise SystemExit(1)
-            '
+            as_owner git update-ref "$backup_ref" "$saved"
+            test "$(as_owner git rev-parse "$backup_ref")" = "$saved"
+            echo "Saved eight paths locally at $backup_ref ($saved)"
+
+            test -z "$(as_owner git status --porcelain --untracked-files=no)"
+            as_owner git checkout --detach --no-overwrite-ignore "$target"
+            test "$(as_owner git rev-parse HEAD)" = "$target"
+            test -z "$(as_owner git status --porcelain --untracked-files=no)"
+            echo "Standard release checkout passed at $target"
+            test "$(sha256sum .env | cut -d ' ' -f 1)" = "$env_before"
+            if ! IMAGE_TAG=prod-registration-notices-cc8831f docker compose -f docker-compose.prod-ci.yml -p prod config --quiet >/dev/null 2>&1; then
+              echo "Production Compose configuration did not pass validation"
+              exit 1
+            fi
+            echo "Production Compose configuration passed"
+            test "$(running web)" = "$web_before"
+            test "$(running celerys)" = "$celery_before"
+            echo "Web and Celery still use the same running containers"
