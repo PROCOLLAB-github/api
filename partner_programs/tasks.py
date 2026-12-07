@@ -195,7 +195,6 @@ def send_program_registration_confirmation(pending_id, generation):
         raise
 
 
-
 @app.task(ignore_result=True)
 def dispatch_registration_connection_emails():
     from partner_programs.services.registration_connection_notices import pending_email_ids
