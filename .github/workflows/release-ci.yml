@@ -24,14 +24,22 @@ jobs:
             target=cc8831f4ed15d152256ecf1fdec6054041851cea
             as_owner git rev-parse HEAD
             as_owner git status --short --untracked-files=no
-            for file in notifications/services.py notifications/tests/test_notification_services.py; do
-              working="$(as_owner git hash-object --path "$file" "$file")"
-              expected="$(as_owner git rev-parse "$target:$file")"
-              if [ "$working" = "$expected" ]; then
-                echo "MATCH: $file"
-              else
-                echo "DIFFERENT: $file"
-              fi
+            as_owner git diff --name-only HEAD
+            for service in web celerys; do
+              container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$service")"
+              test -n "$container"
+              docker inspect --format '{{.Config.Image}}' "$container"
+              for file in notifications/events.py notifications/migrations/0003_notification_image_url.py notifications/serializers.py notifications/services.py; do
+                deployed="$(docker exec "$container" python -c 'from pathlib import Path; import hashlib,sys; p=Path("/procollab")/sys.argv[1]; raw=p.read_bytes() if p.is_file() else None; print(hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\x00"+raw).hexdigest() if raw is not None else "absent")' "$file")"
+                baseline="$(as_owner git rev-parse --verify "HEAD:$file" 2>/dev/null || echo absent)"
+                expected="$(as_owner git rev-parse --verify "$target:$file" 2>/dev/null || echo absent)"
+                if [ -f "$file" ]; then
+                  working="$(as_owner git hash-object --path "$file" "$file")"
+                else
+                  working=absent
+                fi
+                echo "$service: $file matches-live-head=$([ "$deployed" != "$baseline" ] || echo yes) matches-live-worktree=$([ "$deployed" != "$working" ] || echo yes) matches-live-target=$([ "$deployed" != "$expected" ] || echo yes)"
+              done
             done
       - name: Read effective recipients from production containers
         if: inputs.mode == 'verify'
@@ -44,13 +52,13 @@ jobs:
             set -eu
             cd /home/app/procollab-backend
             for service in web celerys; do
-              container="$(docker compose -f docker-compose.prod-ci.yml -p prod ps -q "$service")"
+              container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$service")"
               test -n "$container"
               case "$(docker inspect --format '{{.Config.Image}}' "$container")" in
                 *:prod-registration-notices-cc8831f) ;;
                 *) echo "Unexpected image for $service"; exit 1 ;;
               esac
-              docker compose -f docker-compose.prod-ci.yml -p prod exec -T "$service" python manage.py shell -c '
+              docker exec "$container" python manage.py shell -c '
             import hashlib
             from django.conf import settings
             from django.core.validators import validate_email
@@ -66,7 +74,8 @@ jobs:
             '
               echo "$service: recipient check passed"
             done
-            docker compose -f docker-compose.prod-ci.yml -p prod exec -T web python manage.py shell -c '
+            web_container="$(docker ps -q --filter label=com.docker.compose.project=prod --filter label=com.docker.compose.service=web)"
+            docker exec "$web_container" python manage.py shell -c '
             from django.conf import settings
             from partner_programs.models import RegistrationConnectionEmail
             from partner_programs.services.registration_connection_notices import MAX_ATTEMPTS
