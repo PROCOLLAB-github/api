@@ -22,6 +22,16 @@ jobs:
       image_tag: ${{ steps.vars.outputs.image_tag }}
       deploy_ref: ${{ steps.vars.outputs.deploy_ref }}
     steps:
+      - name: Validate registration request recipients
+        env:
+          REQUEST_EMAILS: ${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}
+        run: |
+          address='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+          list="^${address}(,${address})*$"
+          if ! [[ "$REQUEST_EMAILS" =~ $list ]]; then
+            echo '::error::Configure PROGRAM_REGISTRATION_REQUEST_EMAILS with a nonempty comma-separated list.'
+            exit 1
+          fi
       - name: Resolve image tag and deploy ref
         id: vars
         run: |
@@ -181,6 +191,7 @@ jobs:
               echo "SELECTEL_CONTAINER_USERNAME=${{ secrets.SELECTEL_CONTAINER_USERNAME }}" >> .env
 
               echo "EMAIL_USER=${{ secrets.EMAIL_USER }}" >> .env
+              printf '%s\n' 'PROGRAM_REGISTRATION_REQUEST_EMAILS=${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}' >> .env
               echo "UNISENDER_GO_API_KEY=${{ secrets.UNISENDER_GO_API_KEY }}" >> .env
 
               chmod 600 .env
