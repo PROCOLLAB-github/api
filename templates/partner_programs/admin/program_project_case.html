@@ -1,0 +1,36 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p><a href="{{ target_url }}">К проекту</a></p>
+  <h2>{{ project_name }}</h2>
+  <p>Текущий кейс: {{ current_case|default:"Без выбранного кейса" }}</p>
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+  {% if impact %}
+    <h2>Переход в кейс «{{ impact.case_name }}»</h2>
+    <ul>
+      <li>Записей об оценках сохранится: {{ impact.score_count }}.</li>
+      <li>Назначений экспертов сохранится: {{ impact.kept_assignments_count }}.</li>
+      <li>Назначений экспертов будет снято: {{ impact.removed_assignments_count }}.</li>
+    </ul>
+    {% if impact.removed_experts %}
+      <p>У этих экспертов нет оценок по проекту и допуска к новому кейсу.</p>
+      <ul>{% for expert in impact.removed_experts %}<li>{{ expert }}</li>{% endfor %}</ul>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="case_name" value="{{ impact.case_name }}">
+      <input type="hidden" name="preview_token" value="{{ impact.preview_token }}">
+      <button type="submit" class="button default" name="action" value="apply">Подтвердить смену кейса</button>
+      <a href="{{ target_url }}">Отмена</a>
+    </form>
+  {% elif has_alternative %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      <button type="submit" class="button default">Проверить назначения и оценки</button>
+      <a href="{{ target_url }}">Отмена</a>
+    </form>
+  {% else %}
+    <p>В программе нет другого кейса для этого проекта.</p>
+  {% endif %}
+{% endblock %}

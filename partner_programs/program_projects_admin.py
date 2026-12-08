@@ -12,6 +12,8 @@ from django.views.decorators.http import require_safe
 from partner_programs.models import PartnerProgram
 from partner_programs.serializers.project_case_drilldown import ProjectCaseListQuerySerializer, ProjectCaseRowSerializer
 from partner_programs.services.case_fields import get_program_case_field
+from partner_programs.services.evaluation_access import is_evaluation_manager
+from partner_programs.project_case_admin import ADMIN_CASE_CHANGE
 from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.services.project_case_drilldown import case_project_rows
 from partner_programs.services.project_fields import program_link_fields
@@ -137,6 +139,11 @@ def program_project_page(request, object_id, link_id):
         "program": program,
         "row": project,
         "cases_configured": bool(field and field.get_options_list()),
+        "case_change_url": (
+            reverse(ADMIN_CASE_CHANGE, args=[program.pk, link.pk])
+            if field and field.get_options_list() and is_evaluation_manager(request.user, program)
+            else ""
+        ),
         "submitted_at": link.datetime_submitted if link.submitted else None,
         "project_fields": snapshot["fields"],
         "presentation_href": _safe_presentation_href(project["project"]["presentation_address"]),
