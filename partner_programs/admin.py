@@ -44,6 +44,7 @@ from partner_programs.services.participant_export_jobs import (
     latest_export_job,
 )
 from partner_programs.forms import (
+    ProgramFieldForm,
     ProgramFieldInlineFormSet,
     ProgramFieldValueInlineFormSet,
 )
@@ -102,6 +103,7 @@ class PartnerProgramMaterialInline(admin.StackedInline):
 
 class PartnerProgramFieldInline(admin.TabularInline):
     model = PartnerProgramField
+    form = ProgramFieldForm
     formset = ProgramFieldInlineFormSet
     extra = 0
 
@@ -669,6 +671,8 @@ class PartnerProgramProjectAdmin(TeamValidationAdminMixin, admin.ModelAdmin):
 
 @admin.register(PartnerProgramField)
 class PartnerProgramFieldAdmin(admin.ModelAdmin):
+    form = ProgramFieldForm
+
     @transaction.atomic
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         if request.method == "POST":

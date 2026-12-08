@@ -13,9 +13,11 @@ from rest_framework.exceptions import APIException, ValidationError
 from partner_programs.models import PartnerProgramField, PartnerProgramProject
 from partner_programs.project_form import (
     PROJECT_FIELDS,
+    PROJECT_FIELD_REQUIRED_DEFAULT,
     PROJECT_SECTIONS,
     project_sections,
     protected_project_field,
+    team_size_errors,
     validate_project_field_evolution,
 )
 from partner_programs.serializers.management import StrictFieldsMixin
@@ -39,7 +41,7 @@ class FormFieldWrite(StrictFieldsMixin, serializers.Serializer):
     field_type = serializers.ChoiceField(
         choices=[p[0] for p in PartnerProgramField.FIELD_TYPES]
     )
-    is_required = serializers.BooleanField()
+    is_required = serializers.BooleanField(required=False)
     is_visible = serializers.BooleanField(required=False)
     help_text = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=4000
@@ -57,8 +59,8 @@ class ProjectFormWrite(StrictFieldsMixin, serializers.Serializer):
     )
     fields = FormFieldWrite(many=True)
     sections = serializers.DictField(child=serializers.BooleanField(), required=False)
-    team_min_size = serializers.IntegerField(min_value=1, allow_null=True, required=False)
-    team_max_size = serializers.IntegerField(min_value=1, allow_null=True, required=False)
+    team_min_size = serializers.IntegerField(allow_null=True, required=False)
+    team_max_size = serializers.IntegerField(allow_null=True, required=False)
 
     def validate_sections(self, value):
         if set(value) - set(PROJECT_SECTIONS):
@@ -182,10 +184,9 @@ def save_form(program_id, user, payload):
     cases = _options(data["cases"])
     min_size = data.get("team_min_size", program.legacy_team_min_size)
     max_size = data.get("team_max_size", program.legacy_team_max_size)
-    if min_size and max_size and min_size > max_size:
-        raise ValidationError(
-            {"team_max_size": "Максимум должен быть не меньше минимума."}
-        )
+    errors = team_size_errors(min_size, max_size)
+    if errors:
+        raise ValidationError(errors)
     program.legacy_team_min_size = min_size
     program.legacy_team_max_size = max_size
     program.project_sections = {**program.project_sections, **data.get("sections", {})}
@@ -204,6 +205,10 @@ def save_form(program_id, user, payload):
     for item in data["fields"]:
         field = generic.get(item.get("id"))
         new = field is None
+        required = item.get(
+            "is_required",
+            PROJECT_FIELD_REQUIRED_DEFAULT if new else field.is_required,
+        )
         if new and item["field_type"] not in SUPPORTED_TYPES:
             raise ValidationError({"fields": "Этот тип недоступен для новых полей."})
         options = (
@@ -235,7 +240,7 @@ def save_form(program_id, user, payload):
             if (
                 item["field_type"] != field.field_type
                 or options != field.get_options_list()
-                or item["is_required"] != field.is_required
+                or required != field.is_required
             ):
                 raise ValidationError(
                     {
@@ -248,7 +253,7 @@ def save_form(program_id, user, payload):
             )
         field.label = item["label"]
         field.field_type = item["field_type"]
-        field.is_required = item["is_required"]
+        field.is_required = required
         field.is_visible = item.get("is_visible", field.is_visible)
         field.help_text = item["help_text"]
         field.options = "|".join(options)
