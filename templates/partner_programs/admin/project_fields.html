@@ -1,0 +1,48 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p><a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">
+    Вернуться к программе «{{ program.name }}»
+  </a></p>
+  {% if fields %}
+    <table>
+      <thead><tr><th scope="col">Поле проекта</th><th scope="col">Сохранённые ответы</th></tr></thead>
+      <tbody>
+        {% for field in fields %}
+          <tr>
+            <th scope="row">
+              <a href="{% url 'admin:program_project_field' program.pk field.id %}">{{ field.label }}</a>
+            </th>
+            <td>{{ field.answers_count }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>Дополнительных полей пока нет.</p>
+  {% endif %}
+
+  <h2>{% if selected %}Редактировать поле{% else %}Добавить поле{% endif %}</h2>
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+  {% if legacy_type %}
+    <p>Участники пока не могут заполнить поле этого типа в кабинете. Поле можно оставить
+      необязательным или выбрать доступный тип, если ответов ещё нет.</p>
+  {% endif %}
+  {% if selected.answers_count %}
+    <p>У поля есть ответы. Тип поля и использованные варианты менять нельзя.</p>
+  {% endif %}
+  <form method="post">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button type="submit" class="button default">Сохранить поле</button>
+    {% if selected %}
+      <a href="{% url 'admin:program_project_fields' program.pk %}">Отменить редактирование</a>
+    {% endif %}
+  </form>
+  {% if selected and not selected.answers_count %}
+    <form method="post">
+      {% csrf_token %}
+      <button type="submit" class="deletelink" name="action" value="delete">Удалить поле</button>
+    </form>
+  {% endif %}
+{% endblock %}

@@ -25,6 +25,7 @@ from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.forms import ProgramFieldInlineFormSet
 from partner_programs.models import PartnerProgram, PartnerProgramField
 from partner_programs.services import program_launch as service
+from partner_programs.services.project_field_definitions import validate_project_field_deletion
 
 
 URL_PREFIX = "admin:partner_programs_partnerprogram_"
@@ -167,6 +168,8 @@ class NonCaseFieldAdminForm(forms.ModelForm):
 class NonCaseFieldInlineFormSet(ProgramFieldInlineFormSet):
     def clean(self):
         super().clean()
+        for form in self.deleted_forms:
+            validate_project_field_deletion(form.instance)
         for form in self.forms:
             field = form.cleaned_data.get("id")
             if field and field.name == PROGRAM_CASE_FIELD_NAME:
@@ -199,9 +202,11 @@ class ProgramPublicationAdminMixin:
                 )
             if str(unquote(object_id)).isdecimal():
                 # Fetch the instance for ModelForm only after locking the settings row.
-                self.model.objects.select_for_update().filter(
+                program = self.model.objects.select_for_update().filter(
                     pk=unquote(object_id)
                 ).first()
+                if program is not None:
+                    list(program.fields.select_for_update().order_by("pk"))
         return super().changeform_view(request, object_id, form_url, extra_context)
 
     def save_model(self, request, obj, form, change):

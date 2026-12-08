@@ -107,6 +107,7 @@ def _validate_program_field_ownership(
             )
 
 
+@transaction.atomic
 def apply_project_to_program(
     *,
     program: PartnerProgram,
@@ -114,6 +115,7 @@ def apply_project_to_program(
     data,
     serializer_class,
 ) -> ProgramProjectApplicationResult:
+    program = PartnerProgram.objects.select_for_update().get(pk=program.pk)
     require_can_apply_project_to_program(program=program, user=user)
 
     existing_link = (
@@ -124,6 +126,7 @@ def apply_project_to_program(
     if existing_link:
         raise ProgramProjectAlreadyApplied(existing_link)
 
+    list(program.fields.select_for_update().order_by("pk"))
     serializer = serializer_class(data=data, context={"program": program})
     serializer.is_valid(raise_exception=True)
     validated_data = serializer.validated_data

@@ -131,7 +131,7 @@ class ProgramCaseHistoryTests(TestCase):
         with self.assertRaises(ValidationError):
             self.field.save()
 
-    def test_generic_option_edit_retains_existing_behavior(self):
+    def test_used_generic_option_is_protected_like_a_used_case(self):
         field = create_program_field(
             self.program, name="track", field_type="select", options=["A"]
         )
@@ -139,8 +139,12 @@ class ProgramCaseHistoryTests(TestCase):
             program_project=self.link, field=field, value_text="A"
         )
         field.options = "B"
-        field.full_clean()
-        field.save()
+        with self.assertRaises(ValidationError):
+            field.full_clean()
+        with self.assertRaises(ValidationError):
+            field.save()
+        field.refresh_from_db()
+        self.assertEqual(field.get_options_list(), ["A"])
 
     def test_direct_case_value_save_validates_choice_and_program(self):
         self.value.value_text = "unknown"

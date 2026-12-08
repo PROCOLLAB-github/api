@@ -1514,17 +1514,26 @@ class PartnerProgramField(models.Model):
         return [opt.strip() for opt in opts if opt.strip()]
 
     def clean(self):
-        """ModelForm/admin and normal model writes share the reserved case rules."""
+        """ModelForm/admin and organizer writes protect the same saved answers."""
         super().clean()
         from partner_programs.services.case_fields import (
             validate_program_case_configuration,
         )
+        from partner_programs.services.project_field_definitions import (
+            validate_project_field_evolution,
+        )
 
         validate_program_case_configuration(self)
+        if self.pk:
+            previous = type(self).objects.filter(pk=self.pk).first()
+            validate_project_field_evolution(previous, self)
 
     def save(self, *args, **kwargs):
-        """Serialize case definition edits with case value writes; no schema changes."""
+        """Serialize definition edits with answer writes."""
         from partner_programs.services.case_fields import is_program_case_field
+        from partner_programs.services.project_field_definitions import (
+            validate_project_field_evolution,
+        )
 
         with transaction.atomic():
             previous = (
@@ -1532,6 +1541,7 @@ class PartnerProgramField(models.Model):
                 if self.pk
                 else None
             )
+            validate_project_field_evolution(previous, self)
             if is_program_case_field(self) or (
                 previous and is_program_case_field(previous)
             ):
@@ -1578,23 +1588,13 @@ class PartnerProgramFieldValue(models.Model):
             validate_case_value(self.field, self.value_text)
 
     def save(self, *args, **kwargs):
-        from partner_programs.services.case_fields import is_program_case_field
-
-        if is_program_case_field(self.field):
-            # Admin/model writes obey the same link -> definition lock order as PUT.
-            with transaction.atomic():
-                # Keep the parent-form instance: its unsaved submitted=True matters.
-                # Validation also checks DB state, under this same link lock.
-                PartnerProgramProject.objects.select_for_update().get(
-                    pk=self.program_project_id
-                )
-                self.field = PartnerProgramField.objects.select_for_update().get(
-                    pk=self.field_id
-                )
-                self.full_clean()
-                return super().save(*args, **kwargs)
-        self.full_clean()
-        super().save(*args, **kwargs)
+        # Keep the parent-form instance: its unsaved submitted=True still matters.
+        # Admin/model writes obey the same link -> definition lock order as PUT.
+        with transaction.atomic():
+            PartnerProgramProject.objects.select_for_update().get(pk=self.program_project_id)
+            self.field = PartnerProgramField.objects.select_for_update().get(pk=self.field_id)
+            self.full_clean()
+            return super().save(*args, **kwargs)
 
 
 from .attention_models import (  # noqa: E402,F401
