@@ -359,7 +359,7 @@ class PartnerProgram(models.Model):
     def clean(self):
         super().clean()
         self.validate_solution_template_change()
-        from partner_programs.project_form import PROJECT_SECTIONS
+        from partner_programs.project_form import PROJECT_SECTIONS, team_size_errors
 
         if not isinstance(self.project_sections, dict) or any(
             key not in PROJECT_SECTIONS or not isinstance(value, bool)
@@ -370,19 +370,10 @@ class PartnerProgram(models.Model):
                     "project_sections": "Укажите доступные разделы и значения true или false."
                 }
             )
-        for field in ("legacy_team_min_size", "legacy_team_max_size"):
-            value = getattr(self, field)
-            if value is not None and value < 1:
-                raise ValidationError(
-                    {field: "Размер команды должен быть положительным."}
-                )
-        if (
-            self.legacy_team_min_size is not None
-            and self.legacy_team_max_size is not None
-            and self.legacy_team_min_size > self.legacy_team_max_size
-        ):
+        errors = team_size_errors(self.legacy_team_min_size, self.legacy_team_max_size)
+        if errors:
             raise ValidationError(
-                {"legacy_team_max_size": "Максимум не может быть меньше минимума."}
+                {f"legacy_{key}": message for key, message in errors.items()}
             )
 
     def validate_solution_template_change(self, previous=None):

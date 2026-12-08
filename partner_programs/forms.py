@@ -1,14 +1,31 @@
 """Admin integration uses ordinary ModelForm validation, not a separate Case admin."""
 
 from django.core.exceptions import ValidationError
+from django.forms import ModelForm
 from django.forms.models import BaseInlineFormSet
 
 from partner_programs.services.case_fields import case_field_has_values
-from partner_programs.project_form import protected_project_field
+from partner_programs.models import PartnerProgramField
+from partner_programs.project_form import (
+    PROJECT_FIELD_REQUIRED_DEFAULT,
+    protected_project_field,
+)
 from partner_programs.services.field_values import (
     FIELD_VALUES_FROZEN_MESSAGE,
     program_field_values_are_frozen,
 )
+
+
+class ProgramFieldForm(ModelForm):
+    class Meta:
+        model = PartnerProgramField
+        fields = "__all__"
+        labels = {"is_required": "Обязательное поле"}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance._state.adding and "is_required" in self.fields:
+            self.initial.setdefault("is_required", PROJECT_FIELD_REQUIRED_DEFAULT)
 
 
 class ProgramFieldInlineFormSet(BaseInlineFormSet):

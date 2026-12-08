@@ -5,6 +5,7 @@ from threading import Barrier
 from django.urls import reverse
 from rest_framework.test import APIClient
 
+from partner_programs.forms import ProgramFieldForm
 from partner_programs.models import PartnerProgramField, PartnerProgramFieldValue
 from partner_programs.tests.helpers import (
     create_partner_program,
@@ -64,6 +65,21 @@ class ManagementProjectFormTests(TestCase):
         self.assertEqual(old.name, "legacy-prototype")
         self.assertEqual(len(response.data["fields"]), 2)
         self.assertTrue(self.program.fields.get(name="case").is_required)
+
+    def test_new_fields_are_required_and_visible_by_default(self):
+        data = self.payload()
+        row = self.field()
+        del row["is_required"]
+        data["fields"] = [row]
+
+        response = self.put(data)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        field = self.program.fields.get()
+        self.assertTrue(field.is_required)
+        self.assertTrue(field.is_visible)
+        self.assertTrue(ProgramFieldForm()["is_required"].value())
+        self.assertTrue(ProgramFieldForm()["is_visible"].value())
 
     def test_scope_and_auth_apply_to_reads_and_writes(self):
         data = self.payload()

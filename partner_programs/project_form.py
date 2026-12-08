@@ -9,6 +9,23 @@ PROJECT_FIELDS = {
     "project_description": "description",
     "project_presentation": "presentation_address",
 }
+PROJECT_FIELD_REQUIRED_DEFAULT = True
+
+
+def team_size_errors(min_size, max_size):
+    errors = {
+        key: "Укажите целое число участников от 1."
+        for key, value in (("team_min_size", min_size), ("team_max_size", max_size))
+        if value is not None and value < 1
+    }
+    if (
+        not errors
+        and min_size is not None
+        and max_size is not None
+        and max_size < min_size
+    ):
+        errors["team_max_size"] = "Максимум участников не может быть меньше минимума."
+    return errors
 
 
 def project_sections(program):

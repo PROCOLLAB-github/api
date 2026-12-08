@@ -295,7 +295,7 @@ def readiness_data(program, config=None, *, lock_cases=False):
         checklist.append(
             (
                 "cases",
-                "Кейсы программы",
+                "Настройка сдачи решений",
                 "project-form",
                 case_problem,
                 "Кейсы сохранены.",
