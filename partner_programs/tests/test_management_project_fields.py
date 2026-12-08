@@ -69,7 +69,7 @@ class ProgramProjectFieldsTests(TestCase):
 
     def test_used_field_and_options_are_protected_in_both_editors(self):
         field = create_program_field(
-            self.program, field_type="radio", options=["А", "Б"], show_filter=True
+            self.program, field_type="select", options=["А", "Б"], show_filter=True
         )
         answer = PartnerProgramFieldValue.objects.create(
             field=field, program_project=create_program_project(self.program), value_text="А"
@@ -83,7 +83,7 @@ class ProgramProjectFieldsTests(TestCase):
         self.assertContains(blocked, "Нельзя удалить поле проекта", status_code=400)
         blocked = self.client.post(
             self.admin_detail(field.pk),
-            {"label": field.label, "field_type": "radio", "options": "Б"},
+            {"label": field.label, "field_type": "select", "options": "Б"},
         )
         self.assertContains(blocked, "варианты с ответами", status_code=400)
         accepted = self.api.patch(detail, {"label": "Новое название"}, format="json")
@@ -93,6 +93,40 @@ class ProgramProjectFieldsTests(TestCase):
         self.assertEqual(answer.value_text, "А")
         self.assertEqual(field.get_options_list(), ["А", "Б"])
         self.assertTrue(field.show_filter)
+
+    def test_legacy_types_can_be_read_and_edited_but_cannot_be_enabled(self):
+        for field_type, options in (("file", []), ("radio", ["А"])):
+            with self.subTest(field_type=field_type):
+                payload = {
+                    "label": "Старое поле",
+                    "field_type": field_type,
+                    "is_required": True,
+                    "options": options,
+                }
+                field = create_program_field(self.program, field_type=field_type, options=options)
+                self.assertEqual(self.api.post(self.api_url, payload, format="json").status_code, 400)
+                self.assertEqual(
+                    self.client.post(self.admin_url, {**payload, "options": "\n".join(options)}).status_code, 400
+                )
+                self.assertEqual(
+                    self.api.patch(self.detail(field.pk), {"is_required": True}, format="json").status_code, 400
+                )
+                self.assertEqual(
+                    self.client.post(
+                        self.admin_detail(field.pk),
+                        {**payload, "is_required": "on", "options": "\n".join(options)},
+                    ).status_code,
+                    400,
+                )
+                self.assertEqual(
+                    self.api.patch(self.detail(field.pk), {"options": ["Новое"]}, format="json").status_code, 400
+                )
+                response = self.api.patch(self.detail(field.pk), {"label": "Новое название"}, format="json")
+                self.assertEqual(response.status_code, 200, response.data)
+                field.refresh_from_db()
+                self.assertEqual(field.label, "Новое название")
+                self.assertEqual(field.field_type, field_type)
+                self.assertEqual(field.get_options_list(), options)
 
     def test_foreign_program_and_system_case_are_outside_the_editor(self):
         for field in (self.other_field, self.case):

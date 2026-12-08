@@ -24,9 +24,17 @@ class ProjectFieldAdminForm(forms.Form):
     options = forms.CharField(
         label="Варианты ответа",
         required=False,
-        help_text="Для выпадающего списка и радиокнопок. По одному варианту на строку.",
+        help_text="Для выпадающего списка. По одному варианту на строку.",
         widget=forms.Textarea(attrs={"rows": 4}),
     )
+
+    def __init__(self, *args, current_type=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["field_type"].choices = [
+            (key, label)
+            for key, label in PartnerProgramField.FIELD_TYPES
+            if key in service.EDITABLE_TYPES or key == current_type
+        ]
 
     def clean_options(self):
         return [line.strip() for line in self.cleaned_data["options"].splitlines() if line.strip()]
@@ -51,7 +59,9 @@ def program_project_fields_page(request, object_id, field_id=None, *, admin_site
     field = service.get_project_field(program, field_id) if field_id is not None else None
     editing = request.POST.get("action") != "delete"
     data = request.POST if request.method == "POST" and editing else None
-    form = ProjectFieldAdminForm(data, initial=_initial(field))
+    form = ProjectFieldAdminForm(
+        data, initial=_initial(field), current_type=field.field_type if field is not None else None
+    )
     error = ""
     if request.method == "POST":
         try:
@@ -78,6 +88,7 @@ def program_project_fields_page(request, object_id, field_id=None, *, admin_site
             "fields": fields,
             "selected": selected,
             "form": form,
+            "legacy_type": field is not None and field.field_type not in service.EDITABLE_TYPES,
             "error": error,
         },
         status=400 if error or form.errors else 200,

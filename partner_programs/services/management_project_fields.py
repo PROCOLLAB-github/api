@@ -19,6 +19,10 @@ from partner_programs.services.project_field_definitions import (
 )
 
 
+EDITABLE_TYPES = {"text", "textarea", "checkbox", "select"}
+UNAVAILABLE_TYPE = "Этот тип пока недоступен для заполнения в кабинете участника."
+
+
 class ProjectFieldInput(StrictInput):
     label = serializers.CharField(max_length=256)
     field_type = serializers.ChoiceField(choices=PartnerProgramField.FIELD_TYPES)
@@ -86,7 +90,17 @@ def save_project_field(program_id, user, payload, field_id=None):
     )
     field_type = data.get("field_type", field.field_type)
     type_changed = field_type != field.field_type
-    if not field_id or type_changed or (
+    if field_type not in EDITABLE_TYPES:
+        errors = {}
+        if field_id is None or type_changed:
+            errors["field_type"] = UNAVAILABLE_TYPE
+        elif data.get("is_required") and not field.is_required:
+            errors["is_required"] = "Этот тип поля пока нельзя сделать обязательным."
+        elif "options" in data and data["options"] != field.get_options_list():
+            errors["options"] = "Варианты ответа для этого типа поля сейчас недоступны."
+        if errors:
+            raise serializers.ValidationError(errors)
+    if field_id is None or type_changed or (
         "options" in data and data["options"] != field.get_options_list()
     ):
         field.options = _options(field_type, data.get("options", []))
