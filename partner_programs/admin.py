@@ -4,6 +4,7 @@ from functools import partial
 
 from django.conf import settings
 from django.contrib import admin
+from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest
 from django.template.loader import render_to_string
@@ -51,6 +52,11 @@ from partner_programs.program_evaluation_admin import (
 )
 from partner_programs.program_evaluation_experts_admin import program_experts_page
 from partner_programs.program_guide_admin import GUIDES_ADMIN_URL, ProgramGuideAdminMixin
+from partner_programs.project_field_admin import (
+    ADMIN_PROJECT_FIELDS,
+    program_project_fields_page,
+)
+from partner_programs.services.project_field_definitions import project_field_has_answers
 from partner_programs.program_material_admin import (
     ADMIN_MATERIALS,
     ProgramMaterialAdminMixin,
@@ -650,6 +656,16 @@ class PartnerProgramAdmin(
             )
         ] + [
             path(
+                "project-fields/<int:object_id>/",
+                self.admin_site.admin_view(partial(program_project_fields_page, admin_site=self.admin_site)),
+                name="program_project_fields",
+            ),
+            path(
+                "project-fields/<int:object_id>/<int:field_id>/",
+                self.admin_site.admin_view(partial(program_project_fields_page, admin_site=self.admin_site)),
+                name="program_project_field",
+            ),
+            path(
                 "program-projects/<int:object_id>/",
                 self.admin_site.admin_view(program_projects_page),
                 name="program_projects_page",
@@ -711,6 +727,9 @@ class PartnerProgramAdmin(
                 )
             if program and is_evaluation_manager(request.user, program):
                 extra_context["show_program_evaluation"] = True
+                extra_context["program_project_fields_url"] = reverse(
+                    ADMIN_PROJECT_FIELDS, args=[program.pk]
+                )
                 extra_context["program_launch_url"] = reverse(
                     "admin:partner_programs_partnerprogram_launch", args=[program.pk]
                 )
@@ -928,6 +947,31 @@ class PartnerProgramProjectAdmin(admin.ModelAdmin):
 class PartnerProgramFieldAdmin(admin.ModelAdmin):
     form = NonCaseFieldAdminForm
 
+    @transaction.atomic
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if request.method == "POST" and object_id and str(object_id).isdecimal():
+            self.get_queryset(request).select_for_update().filter(pk=object_id).first()
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
+    @transaction.atomic
+    def delete_view(self, request, object_id, extra_context=None):
+        if request.method == "POST" and str(object_id).isdecimal():
+            self.get_queryset(request).select_for_update().filter(pk=object_id).first()
+        return super().delete_view(request, object_id, extra_context)
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if "delete_selected" in actions:
+            original, name, description = actions["delete_selected"]
+
+            @transaction.atomic
+            def delete_selected(model_admin, request, queryset):
+                list(queryset.select_for_update().order_by("pk"))
+                return original(model_admin, request, queryset)
+
+            actions["delete_selected"] = (delete_selected, name, description)
+        return actions
+
     def has_change_permission(self, request, obj=None):
         return (
             (obj is None or obj.name != PROGRAM_CASE_FIELD_NAME)
@@ -948,6 +992,8 @@ class PartnerProgramFieldAdmin(admin.ModelAdmin):
         for obj in objs:
             if case_field_has_values(obj):
                 protected.append(f"Используемое поле кейса: {obj}")
+            elif project_field_has_answers(obj):
+                protected.append(f"Поле проекта с ответами: {obj}")
         return deleted, counts, permissions_needed, protected
 
     list_display = (

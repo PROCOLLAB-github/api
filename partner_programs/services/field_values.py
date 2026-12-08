@@ -2,7 +2,9 @@
 
 from django.core.exceptions import ValidationError
 
+from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramProject
+from partner_programs.services.project_field_definitions import CHOICE_TYPES
 
 
 FIELD_VALUES_FROZEN_MESSAGE = (
@@ -59,3 +61,16 @@ def validate_field_value_mutation(value):
     )
     if frozen_source or program_field_values_are_frozen(value.program_project):
         raise ValidationError(FIELD_VALUES_FROZEN_MESSAGE)
+    if (
+        value.field.name != PROGRAM_CASE_FIELD_NAME
+        and value.field.partner_program_id != value.program_project.partner_program_id
+    ):
+        raise ValidationError("Поле не относится к программе этого проекта.")
+    if (
+        value.field.name != PROGRAM_CASE_FIELD_NAME
+        and value.field.field_type in CHOICE_TYPES
+        and bool(value.value_text)
+        and value.field.get_options_list()
+        and value.value_text not in value.field.get_options_list()
+    ):
+        raise ValidationError("Выберите вариант, указанный в настройках поля.")

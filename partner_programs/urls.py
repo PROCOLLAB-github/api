@@ -45,6 +45,10 @@ from partner_programs.organizer_views import (
 )
 from partner_programs.program_guide_views import ManagementHelpStateView
 from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
+from partner_programs.project_field_views import (
+    ManagementProjectFieldsView,
+    ManagementProjectFieldView,
+)
 from partner_programs.program_launch_views import (
     ManagedLaunchProgramsView,
     ManagementCasesView,
@@ -161,6 +165,16 @@ urlpatterns = [
         name="management-material",
     ),
     path("<int:pk>/management/settings/cases/", ManagementCasesView.as_view()),
+    path(
+        "<int:pk>/management/settings/project-fields/",
+        ManagementProjectFieldsView.as_view(),
+        name="management-project-fields",
+    ),
+    path(
+        "<int:pk>/management/settings/project-fields/<int:field_id>/",
+        ManagementProjectFieldView.as_view(),
+        name="management-project-field",
+    ),
     path("<int:pk>/management/settings/<str:section>/", ManagementSettingsView.as_view()),
     path("<int:pk>/management/launch/", ProgramReadinessView.as_view()),
     path("<int:pk>/management/preview/", ProgramPreviewView.as_view()),
