@@ -121,6 +121,11 @@ def submit_program_project(link_id, user):
         validate_case_before_submission(link)
     except DjangoValidationError as error:
         raise ValidationError({"detail": error.messages[0]})
+    mark_program_link_submitted(link)
+
+
+def mark_program_link_submitted(link):
+    """Persist the same link-level state for participant and organizer submissions."""
     link.submitted = True
     link.datetime_submitted = timezone.now()
     link.save(update_fields=["submitted", "datetime_submitted", "datetime_updated"])

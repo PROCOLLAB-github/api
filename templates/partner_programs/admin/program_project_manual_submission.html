@@ -1,0 +1,42 @@
+{% extends "admin/base_site.html" %}
+{% load tz %}
+
+{% block content %}
+  <p><a href="{{ target_url }}">К проекту</a></p>
+  <h2>{{ preview.project_name }}</h2>
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+  {% if preview.submitted %}
+    <p>Проект уже сдан{% if preview.submitted_at %} {{ preview.submitted_at|timezone:"Europe/Moscow"|date:"d.m.Y H:i" }} МСК{% endif %}.</p>
+  {% else %}
+    {% if preview.deadline %}
+      <p>Срок сдачи: {{ preview.deadline|timezone:"Europe/Moscow"|date:"d.m.Y H:i" }} МСК.</p>
+    {% else %}
+      <p>Для программы не задан срок сдачи проектов.</p>
+    {% endif %}
+    {% if preview.after_deadline %}
+      <p><strong>Срок сдачи истёк.</strong> Подтвердите, если хотите сдать проект после срока как исключение.</p>
+    {% endif %}
+    <p>В команде: {{ preview.team_size }}. {% if preview.team_eligible %}Состав подходит.{% else %}Нужно проверить состав.{% endif %}</p>
+    <h3>Обязательные поля</h3>
+    {% if preview.required_fields %}
+      <ul>
+        {% for field in preview.required_fields %}
+          <li>{{ field.label }} — {% if field.ready %}готово{% else %}требует проверки{% endif %}</li>
+        {% endfor %}
+      </ul>
+    {% else %}
+      <p>В программе нет обязательных полей проекта.</p>
+    {% endif %}
+    {% if preview.errors %}
+      <ul class="errorlist">{% for problem in preview.errors %}<li>{{ problem }}</li>{% endfor %}</ul>
+    {% endif %}
+    {% if preview.can_submit %}
+      <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
+        <button type="submit" class="button default">{% if preview.after_deadline %}Сдать после срока{% else %}Подтвердить сдачу{% endif %}</button>
+        <a href="{{ target_url }}">Отмена</a>
+      </form>
+    {% endif %}
+  {% endif %}
+{% endblock %}
