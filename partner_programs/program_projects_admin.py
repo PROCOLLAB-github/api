@@ -14,6 +14,7 @@ from partner_programs.serializers.project_case_drilldown import ProjectCaseListQ
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.project_case_admin import ADMIN_CASE_CHANGE
+from partner_programs.project_manual_submission_admin import ADMIN_MANUAL_SUBMISSION
 from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.services.project_case_drilldown import case_project_rows
 from partner_programs.services.project_fields import program_link_fields
@@ -142,6 +143,11 @@ def program_project_page(request, object_id, link_id):
         "case_change_url": (
             reverse(ADMIN_CASE_CHANGE, args=[program.pk, link.pk])
             if field and field.get_options_list() and is_evaluation_manager(request.user, program)
+            else ""
+        ),
+        "manual_submission_url": (
+            reverse(ADMIN_MANUAL_SUBMISSION, args=[program.pk, link.pk])
+            if program.is_competitive and not link.submitted and is_evaluation_manager(request.user, program)
             else ""
         ),
         "submitted_at": link.datetime_submitted if link.submitted else None,
