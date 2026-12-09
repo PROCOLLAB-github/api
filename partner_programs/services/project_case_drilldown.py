@@ -28,9 +28,10 @@ def case_project_rows(program, *, field, selection):
 
     collaborators = (
         Collaborator.objects.filter(project_id=OuterRef("project_id"))
+        .exclude(user_id=OuterRef("project__leader_id"))
         .order_by()
         .values("project_id")
-        .annotate(total=Count("pk"))
+        .annotate(total=Count("user_id", distinct=True))
         .values("total")
     )
     return (
@@ -51,8 +52,6 @@ def case_project_rows(program, *, field, selection):
             "project__leader__last_name",
         )
         .annotate(
-            # Сохраняем legacy export: лидер + строки Collaborator.
-            # Это не число уникальных зарегистрированных участников bucket.
             team_size=Coalesce(
                 Subquery(collaborators, output_field=IntegerField()), Value(0)
             )

@@ -166,7 +166,7 @@ class PartnerProgramProjectScoresExportTests(TestCase):
         self.assertEqual(row["project_description"], "Exported project")
         self.assertEqual(row["project_region"], "Moscow")
         self.assertEqual(row["project_presentation"], "https://example.com/presentation")
-        self.assertGreaterEqual(row["team_size"], 2)
+        self.assertEqual(row["team_size"], 2)
         self.assertIn("Leader Owner", row["team_members"])
         self.assertIn("Team Member", row["team_members"])
         self.assertEqual(row["leader_full_name"], "Leader Owner")
