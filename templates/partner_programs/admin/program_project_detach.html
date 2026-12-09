@@ -1,0 +1,25 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  <p><a href="{{ target_url }}">К проекту</a></p>
+  <h2>{{ preview.project_name }}</h2>
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+  <dl>
+    <dt>Назначения экспертов к снятию</dt><dd>{{ preview.removed_assignments_count }}</dd>
+    <dt>Оценки, которые сохранятся</dt><dd>{{ preview.score_count }}</dd>
+    <dt>Рейтинг программы</dt>
+    <dd>{% if preview.in_ranking %}Проект исчезнет из рейтинга этой программы.{% else %}Проекта сейчас нет в рейтинге этой программы.{% endif %}</dd>
+    <dt>Ответы в полях проекта к удалению</dt><dd>{{ preview.field_value_count }}</dd>
+  </dl>
+  {% if preview.removed_experts %}
+    <h3>Эксперты, с которых снимутся назначения</h3>
+    <ul>{% for expert in preview.removed_experts %}<li>{{ expert }}</li>{% endfor %}</ul>
+  {% endif %}
+  <p>Сам проект, его команда, регистрационные ответы и связи с другими программами сохранятся.</p>
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
+    <button type="submit" class="button default">Отвязать проект</button>
+    <a href="{{ target_url }}">Отмена</a>
+  </form>
+{% endblock %}
