@@ -90,6 +90,19 @@ def preview_detach(program_id, link_id, actor):
     return {**impact, "preview_token": signing.dumps(proof, salt=SIGNING_SALT)}
 
 
+def detach_links(program, *, link_ids, project_ids, assignment_ids, profile_ids):
+    """Remove only these program links and assignments, retaining projects and scores."""
+    program.partner_program_profiles.filter(project_id__in=project_ids, pk__in=profile_ids).update(
+        project=None
+    )
+    # ProjectScore belongs to the project and criterion, including when its
+    # expert assignment is removed as part of unlinking.
+    program.project_expert_assignments.filter(
+        project_id__in=project_ids, pk__in=assignment_ids
+    ).delete()
+    program.program_projects.filter(project_id__in=project_ids, pk__in=link_ids).delete()
+
+
 @transaction.atomic
 def apply_detach(program_id, link_id, actor, token):
     program = managed_program(program_id, actor)
@@ -111,13 +124,13 @@ def apply_detach(program_id, link_id, actor, token):
     if current_proof != proof:
         raise StaleDetachPreview()
 
-    # Clear the legacy pointer so registration cannot link the project again.
-    # The registration profile and its answers are retained.
-    _legacy_profiles(program, project.pk).filter(pk__in=profile_ids).update(project=None)
-    # Unlinking explicitly removes all assignments, including those with saved
-    # scores. Scores belong to the project and criterion, not the assignment.
-    program.project_expert_assignments.filter(project_id=project.pk, pk__in=assignment_ids).delete()
-    link.delete()
+    detach_links(
+        program,
+        link_ids=[link.pk],
+        project_ids=[project.pk],
+        assignment_ids=assignment_ids,
+        profile_ids=profile_ids,
+    )
     logger.info(
         "Organizer detached project program=%s link=%s project=%s actor=%s removed_assignments=%s",
         program.pk,

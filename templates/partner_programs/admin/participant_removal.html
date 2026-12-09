@@ -1,0 +1,40 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  {% if error %}<p role="alert" class="errornote">{{ error }}</p>{% endif %}
+  {% if preview %}
+    <p>Будут удалены выбранные регистрации и их ответы на анкету этой программы.</p>
+    <p>Аккаунты, сами проекты и сохранённые оценки останутся.</p>
+    <h2>Выбранные регистрации ({{ preview.participant_count }})</h2>
+    <ul>{% for participant in preview.participants %}<li>{{ participant.name }}</li>{% endfor %}</ul>
+    {% if preview.projects %}
+      <h2>Проекты, которые будут отвязаны от программы</h2>
+      <ul>
+        {% for project in preview.projects %}
+          <li>
+            {{ project.name }}.
+            {% if project.in_ranking %}Проект исчезнет из рейтинга программы.{% endif %}
+            {% if project.field_value_count %}Ответы в полях проекта к удалению — {{ project.field_value_count }}.{% endif %}
+          </li>
+        {% endfor %}
+      </ul>
+      <p>Назначения экспертов к снятию — {{ preview.removed_assignments_count }}. Оценки, которые сохранятся — {{ preview.score_count }}.</p>
+    {% endif %}
+    {% if preview.team_changes %}
+      <h2>Изменения в командах проектов</h2>
+      <ul>
+        {% for team in preview.team_changes %}
+          <li>{{ team.name }}. Участники к исключению — {{ team.members_count }}. Приглашения к удалению — {{ team.invitations_count }}.</li>
+        {% endfor %}
+      </ul>
+    {% endif %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
+      <button type="submit" class="button default">Удалить регистрации</button>
+      <a href="{{ list_url }}">Отмена</a>
+    </form>
+  {% else %}
+    <p><a href="{{ list_url }}">К списку регистраций</a></p>
+  {% endif %}
+{% endblock %}

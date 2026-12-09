@@ -1,0 +1,8 @@
+{% extends "admin/change_form.html" %}
+
+{% block object-tools-items %}
+  {% if registration_removal_url %}
+    <li><a href="{{ registration_removal_url }}">Удалить регистрацию</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock %}
