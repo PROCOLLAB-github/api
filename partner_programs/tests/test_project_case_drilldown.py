@@ -177,12 +177,20 @@ class ProjectCaseDrilldownTests(TestCase):
                 "full_name": "Program User",
             },
         )
-        # Создание Project также добавляет лидера в Collaborator. Сохраняем
-        # формулу существующего экспорта (1 + строки), включая эту запись.
-        self.assertEqual(row["team_size"], 4)
+        self.assertEqual(row["team_size"], 3)
+        _, rows, _ = self.workbook(search="Selected")
+        self.assertEqual(rows[0][6], 3)
         self.assertTrue(row["submitted"])
         self.assertEqual(parse_datetime(row["submitted_at"]), link.datetime_submitted)
         self.assertEqual(parse_datetime(row["linked_at"]), link.datetime_created)
+
+    def test_team_size_counts_the_leader_with_or_without_a_collaborator_row(self):
+        link = self.link("A")
+        self.assertTrue(Collaborator.objects.filter(project_id=link.project_id).exists())
+        self.assertEqual(self.page()["results"][0]["team_size"], 1)
+
+        Collaborator.objects.filter(project_id=link.project_id).delete()
+        self.assertEqual(self.page()["results"][0]["team_size"], 1)
 
     def test_classifier_parity_for_missing_blank_obsolete_and_nonexact_values(self):
         values = [
