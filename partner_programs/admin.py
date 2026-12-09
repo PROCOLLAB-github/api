@@ -52,6 +52,7 @@ from partner_programs.program_evaluation_admin import (
 )
 from partner_programs.program_evaluation_experts_admin import program_experts_page
 from partner_programs.program_guide_admin import GUIDES_ADMIN_URL, ProgramGuideAdminMixin
+from partner_programs.project_case_admin import program_project_case_change
 from partner_programs.project_field_admin import (
     ADMIN_PROJECT_FIELDS,
     program_project_fields_page,
@@ -669,6 +670,11 @@ class PartnerProgramAdmin(
                 "program-projects/<int:object_id>/",
                 self.admin_site.admin_view(program_projects_page),
                 name="program_projects_page",
+            ),
+            path(
+                "program-projects/<int:object_id>/<int:link_id>/case/",
+                self.admin_site.admin_view(program_project_case_change),
+                name="program_project_case_change",
             ),
             path(
                 "program-projects/<int:object_id>/<int:link_id>/",
