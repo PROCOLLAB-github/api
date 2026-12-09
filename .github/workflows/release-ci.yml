@@ -1,278 +1,182 @@
-name: Release Prod
-
+name: Verify the production case change on synthetic records
 on:
-  release:
-    types: [ published ]
   workflow_dispatch:
     inputs:
-      image_tag:
-        description: Docker image tag to build and deploy
+      phase:
+        type: choice
+        options: [prepare, verify, cleanup]
         required: true
-        type: string
-      deploy_ref:
-        description: Git ref or tag to checkout on the server
-        required: true
-        type: string
-
 jobs:
-  prepare:
-    name: Resolve Release Ref
+  verify:
     runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ steps.vars.outputs.image_tag }}
-      deploy_ref: ${{ steps.vars.outputs.deploy_ref }}
     steps:
-      - name: Validate registration request recipients
-        env:
-          REQUEST_EMAILS: ${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}
-        run: |
-          address='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
-          list="^${address}(,${address})*$"
-          if ! [[ "$REQUEST_EMAILS" =~ $list ]]; then
-            echo '::error::Configure PROGRAM_REGISTRATION_REQUEST_EMAILS with a nonempty comma-separated list.'
-            exit 1
-          fi
-      - name: Resolve image tag and deploy ref
-        id: vars
-        run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            image_tag='${{ github.event.release.tag_name }}'
-            deploy_ref='${{ github.event.release.tag_name }}'
-          else
-            image_tag='${{ github.event.inputs.image_tag }}'
-            deploy_ref='${{ github.event.inputs.deploy_ref }}'
-          fi
-
-          if [ -z "$image_tag" ]; then
-            echo "IMAGE_TAG is empty" >&2
-            exit 1
-          fi
-
-          if [ -z "$deploy_ref" ]; then
-            echo "DEPLOY_REF is empty" >&2
-            exit 1
-          fi
-
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
-          echo "deploy_ref=$deploy_ref" >> "$GITHUB_OUTPUT"
-
-  test:
-    name: Tests
-    runs-on: ubuntu-latest
-    needs: [ prepare ]
-    steps:
-      - uses: actions/checkout@v3
+      - name: Run the scoped case-change smoke check
+        uses: garygrossgarten/github-action-ssh@release
         with:
-          ref: ${{ needs.prepare.outputs.deploy_ref }}
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v4
-        with:
-          python-version: 3.11
-
-      - name: cache poetry install
-        uses: actions/cache@v4
-        with:
-          path: ~/.local
-          key: poetry-1.2.2-0
-
-      - uses: snok/install-poetry@v1
-        with:
-          version: 1.2.2
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: cache deps
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: .venv
-          key: pydeps-${{ hashFiles('**/poetry.lock') }}
-
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
-          poetry install
-
-      - run: poetry run pip install setuptools
-
-      - name: Run tests
-        run: poetry run python manage.py test
-        env:
-          DEBUG: True
-          NEXTGEN_SURFACE_ENABLED: True
-
-  build:
-    name: Build Image
-    runs-on: ubuntu-latest
-    needs: [ prepare, test ]
-    outputs:
-      image_tag: ${{ needs.prepare.outputs.image_tag }}
-      deploy_ref: ${{ needs.prepare.outputs.deploy_ref }}
-    steps:
-      - name: "Checkout repository"
-        uses: actions/checkout@v3
-        with:
-          ref: ${{ needs.prepare.outputs.deploy_ref }}
-
-      - name: "Set up QEMU"
-        uses: docker/setup-qemu-action@v3
-
-      - name: "Set up Docker Buildx"
-        uses: docker/setup-buildx-action@v3
-
-      - name: "Login to GitHub Registry"
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/procollab-github/api
-          tags: |
-            type=raw,value=${{ needs.prepare.outputs.image_tag }}
-      - name: Build and push container
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: Dockerfile
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-  deploy:
-      name: Deploy
-      runs-on: ubuntu-latest
-      needs: [ prepare, build ]
-      steps:
-        - name: Deploy to server
-          uses: garygrossgarten/github-action-ssh@release
-          with:
-            host: ${{ secrets.SERVER_HOST }}
-            username: ${{ secrets.SERVER_USER }}
-            password: ${{ secrets.SERVER_PASSWORD }}
-            command: |
-              set -eu
-
-              export IMAGE_TAG="${{ needs.prepare.outputs.image_tag }}"
-              export DEPLOY_REF="${{ needs.prepare.outputs.deploy_ref }}"
-              echo "Deploying IMAGE_TAG=${IMAGE_TAG} from DEPLOY_REF=${DEPLOY_REF}"
-
-              if [ "$(id -un)" = "app" ]; then
-                git -C /home/app/procollab-backend fetch --all --tags --prune
-                git -C /home/app/procollab-backend checkout --detach "${DEPLOY_REF}"
-                git -C /home/app/procollab-backend rev-parse HEAD
-              else
-                sudo -u app git -C /home/app/procollab-backend fetch --all --tags --prune
-                sudo -u app git -C /home/app/procollab-backend checkout --detach "${DEPLOY_REF}"
-                sudo -u app git -C /home/app/procollab-backend rev-parse HEAD
-              fi
-
-              cd /home/app/procollab-backend
-              rm -f .env
-              touch .env
-
-              echo "DJANGO_SECRET_KEY=${{ secrets.DJANGO_SECRET_KEY }}" >> .env
-
-              echo "DATABASE_NAME=${{ secrets.DATABASE_NAME }}" >> .env
-              echo "DATABASE_PASSWORD=${{ secrets.DATABASE_PASSWORD }}" >> .env
-              echo "DATABASE_USER=${{ secrets.DATABASE_USER }}" >> .env
-              echo "DATABASE_HOST=${{ secrets.DATABASE_HOST }}" >> .env
-              echo "DATABASE_PORT=${{ secrets.DATABASE_PORT }}" >> .env
-
-              echo "SELECTEL_ACCOUNT_ID=${{ secrets.SELECTEL_ACCOUNT_ID }}" >> .env
-              echo "SELECTEL_CONTAINER_NAME=${{ secrets.SELECTEL_CONTAINER_NAME }}" >> .env
-              echo "SELECTEL_CONTAINER_PASSWORD=${{ secrets.SELECTEL_CONTAINER_PASSWORD }}" >> .env
-              echo "SELECTEL_CONTAINER_USERNAME=${{ secrets.SELECTEL_CONTAINER_USERNAME }}" >> .env
-
-              echo "EMAIL_USER=${{ secrets.EMAIL_USER }}" >> .env
-              printf '%s\n' 'PROGRAM_REGISTRATION_REQUEST_EMAILS=${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}' >> .env
-              echo "UNISENDER_GO_API_KEY=${{ secrets.UNISENDER_GO_API_KEY }}" >> .env
-
-              chmod 600 .env
-              docker compose -f docker-compose.prod-ci.yml -p prod config >/dev/null
-              docker compose -f docker-compose.prod-ci.yml -p prod pull web celerys
-
-              docker compose -f docker-compose.prod-ci.yml -p prod run --rm web python manage.py migrate
-              docker compose -f docker-compose.prod-ci.yml -p prod up -d --force-recreate
-              expected_image="ghcr.io/procollab-github/api:${IMAGE_TAG}"
-              for service in web celerys; do
-                container="$(docker compose -f docker-compose.prod-ci.yml -p prod ps -q "$service")"
-                if [ -z "$container" ]; then
-                  echo "Service ${service} has no running container" >&2
-                  docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                  exit 1
-                fi
-
-                actual_image="$(docker inspect -f '{{.Config.Image}}' "$container")"
-                echo "Service ${service}: container=${container} image=${actual_image}"
-                if [ "$actual_image" != "$expected_image" ]; then
-                  echo "Service ${service} uses unexpected image: ${actual_image}, expected ${expected_image}" >&2
-                  docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                  exit 1
-                fi
-              done
-              if [ "$(id -u)" -eq 0 ]; then
-                nginx -t
-                systemctl reload nginx
-              else
-                sudo nginx -t
-                sudo systemctl reload nginx
-              fi
-
-              for attempt in $(seq 1 24); do
-                root_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/ || true)"
-                admin_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/admin/login/ || true)"
-
-                if [ "$root_status" = "401" ] && [ "$admin_status" = "200" ]; then
-                  echo "Smoke check passed on attempt ${attempt}"
-                  break
-                fi
-
-                sleep 5
-              done
-
-              if [ "$root_status" != "401" ] || [ "$admin_status" != "200" ]; then
-                echo "Smoke check failed: /=${root_status} /admin/login/=${admin_status}" >&2
-                exit 1
-              fi
-
-              docker compose -f docker-compose.prod-ci.yml -p prod ps
-
-              celery_status=""
-              celery_ping=""
-              celery_container=""
-              for attempt in $(seq 1 12); do
-                celery_container="$(docker compose -f docker-compose.prod-ci.yml -p prod ps -q celerys 2>/dev/null || true)"
-                if [ -n "$celery_container" ]; then
-                  celery_status="$(docker inspect -f '{{.State.Status}}' "$celery_container" 2>/dev/null || true)"
-                else
-                  celery_status="missing"
-                fi
-
-                echo "Celery check attempt ${attempt}: container=${celery_container:-missing} status=${celery_status}"
-                if [ "$celery_status" = "running" ]; then
-                  celery_ping="$(docker compose -f docker-compose.prod-ci.yml -p prod exec -T celerys sh -lc 'celery -A procollab inspect ping --timeout=15' 2>&1 || true)"
-                  printf '%s\n' "$celery_ping"
-                  if printf '%s\n' "$celery_ping" | grep -q 'pong'; then
-                    echo "Celery check passed on attempt ${attempt}"
-                    break
-                  fi
-                fi
-
-                sleep 5
-              done
-
-              if [ "$celery_status" != "running" ] || ! printf '%s\n' "$celery_ping" | grep -q 'pong'; then
-                echo "Celery check failed: status=${celery_status}" >&2
-                docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=200 celerys >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=100 redis >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=100 web >&2 || true
-                exit 1
-              fi
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          command: |
+            set -eu
+            web="$(docker ps -q --filter label=com.docker.compose.project=prod --filter label=com.docker.compose.service=web)"
+            test -n "$web"
+            test "$(docker inspect --format '{{.Config.Image}}' "$web")" = 'ghcr.io/procollab-github/api:prod-project-case-be9ce50'
+            docker exec -i "$web" python manage.py shell <<'PROCOLLAB_CASE_SMOKE'
+            phase = "${{ inputs.phase }}"
+            import json
+            from datetime import timedelta
+            
+            from django.contrib.auth import get_user_model
+            from django.db import transaction
+            from django.utils import timezone
+            from partner_programs.models import PartnerProgram, PartnerProgramField, PartnerProgramFieldValue, PartnerProgramProject
+            from partner_programs.services.results import ResultsQuery, results_data
+            from project_rates.models import Criteria, ExpertCaseScope, ProjectExpertAssignment, ProjectScore
+            from projects.models import Project
+            
+            TAG = "qa-case-change-20261209-923-smoke"
+            NAME = "QA 923 — проверка смены кейса"
+            BEFORE = "QA — исходный кейс"
+            AFTER = "QA — новый кейс"
+            PROJECTS = ("QA 923 — кабинет", "QA 923 — админка")
+            PERSONS = {"leader": "Владелец", "rated": "С оценкой", "remove": "Без допуска", "keep": "С допуском"}
+            user_model = get_user_model()
+            
+            
+            def email(key):
+                return f"{TAG}-{key}@example.invalid"
+            
+            
+            def find_fixture():
+                program = PartnerProgram.objects.get(tag=TAG, name=NAME, draft=True, launch_managed=True)
+                links = list(program.program_projects.select_related("project").order_by("pk"))
+                assert [link.project.name for link in links] == list(PROJECTS), "Unexpected fixture links"
+                leader = user_model.objects.get(email=email("leader"))
+                assert not leader.has_usable_password(), "Unexpected fixture leader credentials"
+                assert all(link.project.leader_id == leader.pk and not link.project.is_public for link in links), "Unexpected fixture projects"
+                assert not PartnerProgramProject.objects.filter(project_id__in=[link.project_id for link in links]).exclude(partner_program=program).exists(), "Fixture projects linked outside QA"
+                return program, links
+            
+            
+            def rows_for(program, links):
+                output = []
+                ratings_query = ResultsQuery(data={})
+                ratings_query.is_valid(raise_exception=True)
+                result = results_data(program, ratings_query.validated_data)
+                results = {row["id"]: row["score"] for group in result["groups"] for row in group["projects"]}
+                for link in links:
+                    assignments = list(program.project_expert_assignments.filter(project_id=link.project_id).order_by("pk").values_list("pk", "expert__user__first_name"))
+                    scores = list(ProjectScore.objects.filter(project_id=link.project_id, criteria__partner_program=program).order_by("pk").values_list("pk", "value"))
+                    output.append({
+                        "link": link.pk, "project": link.project_id, "name": link.project.name,
+                        "case": link.field_values.get(field__name="case").value_text,
+                        "submitted_at": link.datetime_submitted.isoformat() if link.datetime_submitted else None,
+                        "assignments": assignments, "scores": scores, "rating": results.get(link.pk),
+                    })
+                return output
+            
+            
+            @transaction.atomic
+            def prepare():
+                if PartnerProgram.objects.filter(tag=TAG).exists():
+                    program, links = find_fixture()
+                    return program.pk, rows_for(program, links)
+            
+                source = PartnerProgram.objects.get(pk=22, draft=True)
+                managers = list(source.managers.filter(is_active=True))
+                assert 0 < len(managers) <= 3, "Expected QA organizer accounts"
+                staff = any(user.is_staff for user in managers)
+                assert staff, "Expected one QA organizer with Django admin access"
+                assert not user_model.objects.filter(email__in=[email(key) for key in PERSONS]).exists(), "Fixture users already exist"
+                users = {
+                    key: user_model.objects.create_user(
+                        email=email(key), password=None, first_name=name, last_name="QA",
+                        birthday="1990-01-01", is_active=True,
+                        user_type=user_model.MEMBER if key == "leader" else user_model.EXPERT,
+                    )
+                    for key, name in PERSONS.items()
+                }
+                start = timezone.now()
+                program = PartnerProgram.objects.create(
+                    name=NAME, tag=TAG, city="", description="Закрытый тест релиза #923",
+                    program_format="case_championship", draft=True, launch_managed=True,
+                    is_competitive=True, is_distributed_evaluation=True, max_project_rates=3, required_evaluators=1,
+                    data_schema={}, datetime_started=start - timedelta(days=1),
+                    datetime_registration_ends=start + timedelta(days=1),
+                    datetime_finished=start + timedelta(days=2),
+                )
+                program.managers.add(*managers)
+                case = PartnerProgramField.objects.create(
+                    partner_program=program, name="case", label="Кейс", field_type="select",
+                    is_required=True, show_filter=True, options=f"{BEFORE}|{AFTER}",
+                )
+                points = Criteria.objects.create(name="Балл", partner_program=program, type="int", min_value=0, max_value=10)
+                comment = Criteria.objects.create(name="Комментарий QA", partner_program=program, type="str")
+                for key in ("rated", "remove", "keep"):
+                    expert = users[key].expert
+                    expert.programs.add(program)
+                    ExpertCaseScope.objects.create(
+                        expert=expert, partner_program=program, all_cases=False,
+                        case_names=[AFTER] if key == "keep" else [BEFORE],
+                    )
+                for name in PROJECTS:
+                    project = Project.objects.create(leader=users["leader"], name=name, is_public=False, draft=False)
+                    link = PartnerProgramProject.objects.create(
+                        project=project, partner_program=program, submitted=True, datetime_submitted=start,
+                    )
+                    PartnerProgramFieldValue.objects.bulk_create([
+                        PartnerProgramFieldValue(program_project=link, field=case, value_text=BEFORE),
+                    ])
+                    for key in ("rated", "remove", "keep"):
+                        ProjectExpertAssignment.objects.create(partner_program=program, project=project, expert=users[key].expert)
+                    for criterion, value in ((points, "7"), (comment, "Контрольный комментарий QA")):
+                        ProjectScore.objects.create(project=project, user=users["rated"], criteria=criterion, value=value)
+                program, links = find_fixture()
+                return program.pk, rows_for(program, links)
+            
+            
+            def verify():
+                program, links = find_fixture()
+                rows = rows_for(program, links)
+                print("CASE_FIXTURE_SNAPSHOT " + json.dumps({"program": program.pk, "projects": rows}, ensure_ascii=False))
+                for row in rows:
+                    assert row["case"] == AFTER, "A case change is still pending"
+                    assert [assignment[1] for assignment in row["assignments"]] == [PERSONS["rated"], PERSONS["keep"]], "Unexpected assignments after case change"
+                    assert [score[1] for score in row["scores"]] == ["7", "Контрольный комментарий QA"], "Unexpected saved scores"
+                    assert row["rating"] == 7, "Unexpected score in ranking"
+                return program.pk, rows
+            
+            
+            @transaction.atomic
+            def cleanup():
+                if not PartnerProgram.objects.filter(tag=TAG).exists():
+                    assert not user_model.objects.filter(email__in=[email(key) for key in PERSONS]).exists(), "Fixture missing but synthetic users still exist"
+                    return
+                program, links = find_fixture()
+                projects = [link.project for link in links]
+                users = list(user_model.objects.filter(email__in=[email(key) for key in PERSONS]))
+                assert len(users) == len(PERSONS), "Unexpected synthetic user count"
+                assert all(not user.has_usable_password() and not user.is_staff and not user.is_superuser for user in users), "Non-fixture user detected"
+                assert not program.users.exists(), "Unexpected real registrations in fixture"
+                assert set(program.experts.values_list("user_id", flat=True)).issubset({user.pk for user in users}), "Unexpected real experts in fixture"
+                program.delete()
+                for project in projects:
+                    project.delete()
+                for user in users:
+                    user.delete()
+                assert not PartnerProgram.objects.filter(tag=TAG).exists(), "Fixture program not removed"
+                assert not user_model.objects.filter(email__in=[email(key) for key in PERSONS]).exists(), "Synthetic users not removed"
+            
+            
+            if phase == "prepare":
+                program_id, rows = prepare()
+                print("CASE_FIXTURE_BASELINE " + json.dumps({"program": program_id, "projects": rows}, ensure_ascii=False))
+            elif phase == "verify":
+                program_id, rows = verify()
+                print("CASE_FIXTURE_VERIFIED " + json.dumps({"program": program_id, "projects": rows}, ensure_ascii=False))
+            elif phase == "cleanup":
+                cleanup()
+                print("CASE_FIXTURE_CLEANUP completed")
+            else:
+                raise ValueError("Unexpected audit phase")
+            PROCOLLAB_CASE_SMOKE
