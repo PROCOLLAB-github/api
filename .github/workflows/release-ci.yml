@@ -4,7 +4,7 @@ on:
     inputs:
       phase:
         type: choice
-        options: [prepare, verify, cleanup]
+        options: [prepare, exercise, verify, cleanup]
         required: true
 jobs:
   verify:
@@ -165,6 +165,80 @@ jobs:
 
 
             @transaction.atomic
+            def exercise():
+                from django.test import Client
+                from django.urls import reverse
+                from rest_framework.test import APIClient
+
+                program, _, projects = load_fixture()
+                baseline = report(program, projects)
+                targets = baseline["targets"]
+                actor = program.managers.filter(is_staff=True, is_superuser=True, is_active=True).first()
+                actor = actor or program.managers.filter(is_staff=True, is_active=True).first()
+                assert actor is not None
+                host = "api.procollab.ru"
+                admin = Client(enforce_csrf_checks=True, HTTP_HOST=host)
+                admin.force_login(actor)
+                api = APIClient(HTTP_HOST=host)
+                api.force_authenticate(user=actor)
+
+                project_list = api.get(f"/programs/{program.pk}/projects/", {"view": "case_analytics", "case_scope": "all"}, secure=True)
+                assert project_list.status_code == 200, project_list.status_code
+                assert {row["team_size"] for row in project_list.json()["results"]} == {1}
+                team_url = reverse("admin:program_project_manual_submission", args=[program.pk, targets["team"]["link"]])
+                team = admin.get(team_url, secure=True)
+                assert team.status_code == 200, team.status_code
+                assert "В команде: 1." in team.content.decode(), "Admin team check failed"
+
+                results_url = reverse("admin:program_evaluation_results", args=[program.pk])
+                ranking_before = admin.get(results_url, secure=True)
+                assert ranking_before.status_code == 200, ranking_before.status_code
+                assert all(SUBJECTS[key] in ranking_before.content.decode() for key in EXPECTED_SCORES)
+
+                api_url = f"/programs/{program.pk}/management/projects/{targets['front']['link']}/detach/"
+                preview = api.get(api_url + "preview/", secure=True)
+                assert preview.status_code == 200, preview.status_code
+                data = preview.json()
+                assert data["in_ranking"] and data["removed_assignments_count"] == 1 and data["score_count"] == 1
+                applied = api.post(api_url + "apply/", {"preview_token": data["preview_token"]}, format="json", secure=True)
+                assert applied.status_code == 200 and applied.json() == {"detached": True}, applied.status_code
+                intermediate = report(program, projects)
+                assert intermediate["targets"]["admin"]["rank"] == 1
+                assert intermediate["targets"]["front"]["scores"] == targets["front"]["scores"]
+
+                from html.parser import HTMLParser
+
+                class PreviewToken(HTMLParser):
+                    token = None
+
+                    def handle_starttag(self, tag, attributes):
+                        attrs = dict(attributes)
+                        if tag == "input" and attrs.get("name") == "preview_token":
+                            self.token = attrs.get("value")
+
+                admin_url = reverse("admin:program_project_detach", args=[program.pk, targets["admin"]["link"]])
+                preview = admin.get(admin_url, secure=True)
+                assert preview.status_code == 200, preview.status_code
+                page = preview.content.decode()
+                assert "Проект исчезнет из рейтинга этой программы." in page and "Эксперт QA" in page
+                parser = PreviewToken()
+                parser.feed(page)
+                assert parser.token
+                applied = admin.post(
+                    admin_url, {"preview_token": parser.token, "csrfmiddlewaretoken": admin.cookies["csrftoken"].value},
+                    secure=True, HTTP_REFERER="https://" + host + admin_url,
+                )
+                assert applied.status_code == 302 and applied.url == reverse("admin:program_projects_page", args=[program.pk]), applied.status_code
+                ranking_after = admin.get(results_url, secure=True)
+                assert ranking_after.status_code == 200, ranking_after.status_code
+                assert all(SUBJECTS[key] not in ranking_after.content.decode() for key in EXPECTED_SCORES)
+                checked = verify()
+                assert all(checked["targets"][key]["scores"] == targets[key]["scores"] for key in EXPECTED_SCORES)
+                transaction.set_rollback(True)
+                return checked
+
+
+            @transaction.atomic
             def cleanup():
                 if not PartnerProgram.objects.filter(tag=TAG).exists():
                     assert not user_model.objects.filter(email__in=[email(key) for key in ACCOUNTS]).exists()
@@ -182,6 +256,12 @@ jobs:
 
             if phase == "prepare":
                 print("DETACH_BASELINE " + json.dumps(prepare()))
+            elif phase == "exercise":
+                before = report(load_fixture()[0], load_fixture()[2])
+                checked = exercise()
+                program, _, projects = load_fixture()
+                assert report(program, projects) == before, "QA exercise did not roll back"
+                print("DETACH_EXERCISE_OK " + json.dumps(checked))
             elif phase == "verify":
                 print("DETACH_VERIFIED " + json.dumps(verify()))
             elif phase == "cleanup":
