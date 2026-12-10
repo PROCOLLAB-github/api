@@ -4,10 +4,11 @@ on:
     inputs:
       phase:
         type: choice
-        options: [prepare, exercise, cleanup]
+        options: [prepare, exercise, cleanup, connectivity]
         required: true
 jobs:
   verify:
+    if: inputs.phase != 'connectivity'
     runs-on: ubuntu-latest
     steps:
       - name: Run scoped synthetic registration checks
@@ -253,3 +254,45 @@ jobs:
             else:
                 raise ValueError("Unexpected QA phase")
             PROCOLLAB_REMOVAL_SMOKE
+  public-http:
+    if: inputs.phase == 'connectivity'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check public production endpoints
+        run: |
+          python - <<'PY'
+          from html.parser import HTMLParser
+          from urllib.parse import urljoin, urlsplit
+          from urllib.request import Request, urlopen
+
+          class Styles(HTMLParser):
+              paths = []
+              def handle_starttag(self, tag, attrs):
+                  attrs = dict(attrs)
+                  if tag == 'link' and attrs.get('rel') in ('stylesheet', 'preload') and attrs.get('href', '').endswith('.css'):
+                      self.paths.append(attrs['href'])
+
+          def request(url):
+              return urlopen(Request(url, headers={'Cache-Control': 'no-cache'}), timeout=12)
+
+          endpoints = ('https://api.procollab.ru/admin/login/', 'https://app.procollab.ru/office/program/all')
+          for url in endpoints:
+              try:
+                  with request(url) as response:
+                      print('PUBLIC_HTTP', urlsplit(url).hostname, response.status, flush=True)
+                      if urlsplit(url).hostname != 'app.procollab.ru':
+                          continue
+                      styles = Styles()
+                      styles.feed(response.read().decode())
+                      for path in dict.fromkeys(styles.paths):
+                          css_url = urljoin(url, path)
+                          if urlsplit(css_url).hostname != 'app.procollab.ru':
+                              continue
+                          with request(css_url) as css_response:
+                              css = ''.join(css_response.read().decode().split())
+                          if 'program-launch-controls' in css:
+                              expected = 'var(--ui-primary,var(--ui-accent,var(--accent-dark)))'
+                              print('PUBLIC_CREATE_BUTTON_CSS', urlsplit(css_url).path, expected in css, flush=True)
+              except Exception as error:
+                  print('PUBLIC_HTTP_ERROR', urlsplit(url).hostname, type(error).__name__, str(error)[:200], flush=True)
+          PY
