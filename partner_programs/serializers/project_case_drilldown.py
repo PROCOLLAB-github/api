@@ -5,8 +5,16 @@ from rest_framework import serializers
 from .project_analytics_attention import participant_name
 
 
+EVALUATION_FILTER_CHOICES = (
+    ("all", "Все проекты"),
+    ("evaluated", "Оценено"),
+    ("not_evaluated", "Не оценено полностью"),
+)
+INVALID_EVALUATION_FILTER = "Выберите статус оценивания из списка."
+
+
 def case_analytics_requested(params):
-    if not {"view", "case_scope", "case_name"}.intersection(params):
+    if not {"view", "case_scope", "case_name", "evaluation"}.intersection(params):
         return False
     if params.get("view") != "case_analytics":
         raise serializers.ValidationError({"view": "Укажите view=case_analytics."})
@@ -20,6 +28,11 @@ class ProjectCaseQuerySerializer(serializers.Serializer):
     search = serializers.CharField(allow_blank=True, default="", trim_whitespace=True)
     submission = serializers.ChoiceField(
         choices=("all", "submitted", "not_submitted"), default="all"
+    )
+    evaluation = serializers.ChoiceField(
+        choices=EVALUATION_FILTER_CHOICES,
+        default="all",
+        error_messages={"invalid_choice": INVALID_EVALUATION_FILTER},
     )
     presentation = serializers.ChoiceField(
         choices=("all", "present", "missing"), default="all"
@@ -47,6 +60,10 @@ class ProjectCaseQuerySerializer(serializers.Serializer):
         ):
             raise serializers.ValidationError(
                 {"submission": "В этой программе сдача решений не требуется."}
+            )
+        if attrs["evaluation"] != "all" and self.context.get("submission_applicable") is False:
+            raise serializers.ValidationError(
+                {"evaluation": "В этой программе нет конкурсного оценивания."}
             )
         if attrs["case_scope"] == "selected":
             if attrs.get("case_name") not in self.context["case_options"]:

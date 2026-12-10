@@ -5,14 +5,21 @@ from django.contrib import admin
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
 from django.views.decorators.http import require_safe
 
 from partner_programs.models import PartnerProgram
-from partner_programs.serializers.project_case_drilldown import ProjectCaseListQuerySerializer, ProjectCaseRowSerializer
+from partner_programs.serializers.project_case_drilldown import (
+    EVALUATION_FILTER_CHOICES,
+    INVALID_EVALUATION_FILTER,
+    ProjectCaseListQuerySerializer,
+    ProjectCaseRowSerializer,
+)
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import is_evaluation_manager
+from partner_programs.services.exports import case_projects_download
 from partner_programs.project_case_admin import ADMIN_CASE_CHANGE
 from partner_programs.project_detach_admin import ADMIN_PROJECT_DETACH
 from partner_programs.project_manual_submission_admin import ADMIN_MANUAL_SUBMISSION
@@ -46,8 +53,14 @@ class ProgramProjectFilters(forms.Form):
     search = forms.CharField(label="Название проекта", required=False)
     case = forms.ChoiceField(label="Кейс", required=False)
     submission = forms.ChoiceField(
-        label="Сдача решения", required=False,
+        label="Сдача проекта", required=False,
         choices=[("all", "Все статусы"), ("submitted", "Сдано"), ("not_submitted", "Не сдано")],
+    )
+    evaluation = forms.ChoiceField(
+        label="Оценивание",
+        required=False,
+        choices=EVALUATION_FILTER_CHOICES,
+        error_messages={"invalid_choice": INVALID_EVALUATION_FILTER},
     )
 
     def __init__(self, data, *, case_options, submission_applicable):
@@ -60,6 +73,15 @@ class ProgramProjectFilters(forms.Form):
         self.fields["case"].choices = cases
         if not submission_applicable:
             self.fields["submission"].choices = [("all", "Все статусы")]
+            self.fields["evaluation"].choices = EVALUATION_FILTER_CHOICES[:1]
+
+    def clean(self):
+        data = super().clean()
+        if hasattr(self.data, "getlist"):
+            for name in self.fields:
+                if len(self.data.getlist(name)) > 1:
+                    self.add_error(name, "Укажите параметр только один раз.")
+        return data
 
     def selection(self):
         selected_case = self.cleaned_data["case"]
@@ -68,6 +90,7 @@ class ProgramProjectFilters(forms.Form):
             "case_scope": "without_case" if selected_case == WITHOUT_CASE else "all",
             "search": self.cleaned_data["search"],
             "submission": self.cleaned_data["submission"] or "all",
+            "evaluation": self.cleaned_data["evaluation"] or "all",
         }
         if selected_case.startswith(NAMED_CASE_PREFIX):
             filters.update(case_scope="selected", case_name=selected_case[len(NAMED_CASE_PREFIX):])
@@ -92,14 +115,22 @@ def _safe_presentation_href(value):
     return value if url.scheme in {"http", "https"} and url.netloc else ""
 
 
+def _project_filters(params, program, field):
+    return ProgramProjectFilters(
+        params,
+        case_options=field.get_options_list() if field else [],
+        submission_applicable=program.is_competitive,
+    )
+
+
 @require_safe
 def program_projects_page(request, object_id):
     program = _program_for_project_report(request.user, object_id)
+    can_export = is_evaluation_manager(request.user, program)
+    if "evaluation" in request.GET and not can_export:
+        raise PermissionDenied("У вас нет доступа к фильтру оценивания этой программы.")
     field = get_program_case_field(program)
-    case_options = field.get_options_list() if field else []
-    form = ProgramProjectFilters(
-        request.GET, case_options=case_options, submission_applicable=program.is_competitive,
-    )
+    form = _project_filters(request.GET, program, field)
     page = None
     results = []
     paging_query = ""
@@ -110,19 +141,36 @@ def program_projects_page(request, object_id):
         results = ProjectCaseRowSerializer(page.object_list, many=True).data
         paging_query = urlencode({
             key: value for key, value in form.cleaned_data.items()
-            if value and (key, value) != ("submission", "all")
+            if value and not (key in ("submission", "evaluation") and value == "all")
         })
     context = {
         **admin.site.each_context(request),
         "title": "Проекты программы",
         "program": program,
         "form": form,
-        "cases_configured": bool(case_options),
+        "cases_configured": bool(form.query_context["case_options"]),
+        "can_filter_evaluation": can_export and program.is_competitive,
+        "export_url": reverse("admin:program_projects_export", args=[program.pk])
+        if can_export and selection is not None
+        else None,
         "page": page,
         "results": results,
         "paging_query": paging_query,
     }
     return render(request, "partner_programs/admin/program_projects.html", context)
+
+
+@require_safe
+def program_projects_export(request, object_id):
+    program = _program_for_project_report(request.user, object_id)
+    if not is_evaluation_manager(request.user, program):
+        raise PermissionDenied("У вас нет доступа к выгрузке проектов этой программы.")
+    field = get_program_case_field(program)
+    form = _project_filters(request.GET, program, field)
+    selection = form.selection() if form.is_valid() else None
+    if selection is None:
+        return HttpResponseBadRequest("Проверьте выбранные фильтры.")
+    return case_projects_download(program=program, field=field, selection=selection)
 
 
 @require_safe

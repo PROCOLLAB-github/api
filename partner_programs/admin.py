@@ -68,6 +68,7 @@ from partner_programs.program_material_admin import (
 )
 from partner_programs.program_projects_admin import (
     program_project_page,
+    program_projects_export,
     program_projects_for_admin,
     program_projects_page,
 )
@@ -673,6 +674,11 @@ class PartnerProgramAdmin(
                 "program-projects/<int:object_id>/",
                 self.admin_site.admin_view(program_projects_page),
                 name="program_projects_page",
+            ),
+            path(
+                "program-projects/<int:object_id>/export/",
+                self.admin_site.admin_view(program_projects_export),
+                name="program_projects_export",
             ),
             path(
                 "program-projects/<int:object_id>/<int:link_id>/submit/",

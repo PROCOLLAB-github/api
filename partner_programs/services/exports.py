@@ -5,10 +5,11 @@ from dataclasses import dataclass
 
 from django.db.models import Prefetch
 from django.utils import timezone
+from django.utils.cache import add_never_cache_headers
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 
-from core.utils import XlsxFileToExport, sanitize_excel_value
+from core.utils import XlsxFileToExport, build_xlsx_download_response, sanitize_excel_value
 from partner_programs.models import (
     PartnerProgram,
     PartnerProgramField,
@@ -400,6 +401,13 @@ def build_case_projects_export_file(*, program, field, selection) -> ProgramExpo
         binary_data=buffer.getvalue(),
         base_name=f"projects_{scope_label} - {program.name or 'program'} - {date_suffix}",
     )
+
+
+def case_projects_download(*, program, field, selection):
+    export = build_case_projects_export_file(program=program, field=field, selection=selection)
+    response = build_xlsx_download_response(export.binary_data, base_name=export.base_name)
+    add_never_cache_headers(response)
+    return response
 
 
 def prepare_project_scores_export_data(program_id: int) -> list[dict]:

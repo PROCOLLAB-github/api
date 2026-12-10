@@ -71,7 +71,7 @@ from partner_programs.serializers.project_case_drilldown import (
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.program_launch import can_create
-from partner_programs.services.exports import build_case_projects_export_file
+from partner_programs.services.exports import case_projects_download
 from partner_programs.services.project_case_analytics import build_project_case_analytics
 from partner_programs.services.project_case_drilldown import (
     case_list_metadata,
@@ -465,6 +465,8 @@ class PartnerProgramProjectsAPIView(generics.ListAPIView):
 
         program = get_object_or_404(PartnerProgram, pk=self.kwargs["pk"])
         field = get_program_case_field(program)
+        if "evaluation" in request.query_params and not is_evaluation_manager(request.user, program):
+            raise PermissionDenied("У вас нет доступа к проектам этой программы.")
         query = ProjectCaseListQuerySerializer(
             data=request.query_params,
             context={
@@ -553,6 +555,8 @@ class PartnerProgramExportProjectsAPIView(APIView):
             )
 
         if case_analytics_requested(request.query_params):
+            if "evaluation" in request.query_params and not is_evaluation_manager(request.user, program):
+                raise PermissionDenied("У вас нет доступа к выгрузке проектов этой программы.")
             field = get_program_case_field(program)
             query = ProjectCaseQuerySerializer(
                 data=request.query_params,
@@ -562,11 +566,8 @@ class PartnerProgramExportProjectsAPIView(APIView):
                 },
             )
             query.is_valid(raise_exception=True)
-            export_file = build_case_projects_export_file(
+            return case_projects_download(
                 program=program, field=field, selection=query.validated_data
-            )
-            return build_xlsx_download_response(
-                export_file.binary_data, base_name=export_file.base_name
             )
 
         only_submitted = request.query_params.get("only_submitted") in (

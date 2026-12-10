@@ -172,9 +172,10 @@ def _assignment_metrics(assignments):
     return metrics, by_project
 
 
-def _annotated_solution_rows(program):
-    """SQL classification for paginated attention, using shared completion."""
-    rows = PartnerProgramProject.objects.filter(partner_program_id=program.pk)
+def project_evaluation_rows(program, rows=None):
+    """Classify program project links with the organizer's completion rule."""
+    if rows is None:
+        rows = PartnerProgramProject.objects.filter(partner_program_id=program.pk)
     if program.is_distributed_evaluation:
         assignment_totals = (
             annotated_assignment_queryset(program.pk)
@@ -244,7 +245,7 @@ def _annotated_solution_rows(program):
 
 def projects_awaiting_evaluation_rows(program):
     return (
-        _annotated_solution_rows(program)
+        project_evaluation_rows(program)
         .filter(status__in=("awaiting_evaluation", "partially_evaluated"))
         .select_related("project", "project__leader")
         .only(

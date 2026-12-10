@@ -17,11 +17,17 @@
     {% if program.is_competitive or form.submission.errors %}
       <p>{{ form.submission.errors }}{{ form.submission.label_tag }} {{ form.submission }}</p>
     {% endif %}
+    {% if can_filter_evaluation or form.evaluation.errors %}
+      <p>{{ form.evaluation.errors }}{{ form.evaluation.label_tag }} {{ form.evaluation }}</p>
+    {% endif %}
     <p>
       <input type="submit" class="default" value="Найти проекты">
       <a href="{% url 'admin:program_projects_page' program.pk %}">Сбросить фильтры</a>
     </p>
   </form>
+  {% if export_url %}
+    <p><a class="button" href="{{ export_url }}{% if paging_query %}?{{ paging_query }}{% endif %}">Выгрузить Excel</a></p>
+  {% endif %}
 
   {% if page %}
     <div class="results">
@@ -30,7 +36,7 @@
           <tr>
             <th scope="col">Проект</th>
             {% if cases_configured %}<th scope="col">Кейс</th>{% endif %}
-            {% if program.is_competitive %}<th scope="col">Сдача решения</th>{% endif %}
+            {% if program.is_competitive %}<th scope="col">Сдача проекта</th>{% endif %}
           </tr>
         </thead>
         <tbody>

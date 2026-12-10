@@ -5,6 +5,7 @@ from django.db.models.functions import Coalesce
 
 from projects.models import Collaborator
 
+from .project_analytics import project_evaluation_rows
 from .project_case_analytics import project_case_links
 
 
@@ -20,6 +21,13 @@ def case_project_rows(program, *, field, selection):
     submission = selection.get("submission", "all")
     if submission != "all":
         links = links.filter(submitted=submission == "submitted")
+    evaluation = selection.get("evaluation", "all")
+    if evaluation != "all":
+        links = project_evaluation_rows(program, links)
+        if evaluation == "evaluated":
+            links = links.filter(status="evaluated")
+        else:
+            links = links.exclude(status="evaluated")
     presentation = selection.get("presentation", "all")
     if presentation == "present":
         links = links.filter(project__presentation_address__regex=r"\S")
