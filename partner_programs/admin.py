@@ -45,6 +45,7 @@ from partner_programs.participant_export_admin import (
     participant_export_page,
     participant_export_status,
 )
+from partner_programs.participant_removal_admin import RegistrationRemovalAdminMixin
 from partner_programs.program_evaluation_admin import (
     program_criteria_page,
     program_results_export,
@@ -818,7 +819,8 @@ class PartnerProgramAdmin(
 
 
 @admin.register(PartnerProgramUserProfile)
-class PartnerProgramUserProfileAdmin(admin.ModelAdmin):
+class PartnerProgramUserProfileAdmin(RegistrationRemovalAdminMixin, admin.ModelAdmin):
+    actions = ("preview_registration_removal",)
     list_display = (
         "id",
         "participant_name",
