@@ -164,7 +164,13 @@ GUIDES = (
     },
 )
 
+CONTEXT_GUIDE_IDS = (
+    "participant-empty-v1",
+    "participant-removal-v1",
+    "allocation-shortage-v1",
+)
 GUIDE_IDS = tuple(guide["id"] for guide in GUIDES)
+SEEN_GUIDE_IDS = GUIDE_IDS + CONTEXT_GUIDE_IDS
 
 
 def guide_access(program: PartnerProgram, user):
@@ -177,7 +183,7 @@ def guide_state(program, user):
     seen = (
         OrganizerGuideSeen.objects.filter(
             user=user,
-            guide__in=GUIDE_IDS,
+            guide__in=SEEN_GUIDE_IDS,
         )
         .order_by("guide")
         .values_list("guide", flat=True)
@@ -187,6 +193,6 @@ def guide_state(program, user):
 
 def mark_guide_seen(program, user, guide):
     guide_access(program, user)
-    if guide not in GUIDE_IDS:
+    if guide not in SEEN_GUIDE_IDS:
         raise ValidationError({"guide": "Инструкция с таким идентификатором не найдена."})
     OrganizerGuideSeen.objects.get_or_create(user=user, guide=guide)

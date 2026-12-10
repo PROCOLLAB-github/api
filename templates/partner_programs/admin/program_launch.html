@@ -50,6 +50,7 @@
         <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'basic' %}">Основные настройки и ссылка на регистрацию</a></li>
         <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'dates' %}">Сроки программы</a></li>
         <li><a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'cases' %}">Кейсы программы</a></li>
+        <li><a href="{% url 'admin:partner_programs_partnerprogram_project_form' program.pk %}">Заявка проекта</a></li>
       </ul>
     </section>
     {% if state.program.draft %}
@@ -99,6 +100,19 @@
     <form method="post" novalidate>
       {% csrf_token %}
       {{ form.as_p }}
+      {% if form_fields %}
+        <section class="module">
+          <h2>Поля формы проекта</h2>
+          <p>Поля с ответами и стандартные поля защищены от удаления. Последняя строка позволяет добавить поле.</p>
+          {{ form_fields.management_form }}
+          {{ form_fields.non_form_errors }}
+          {% for field_form in form_fields %}
+            <fieldset class="module aligned">
+              {{ field_form.as_p }}
+            </fieldset>
+          {% endfor %}
+        </section>
+      {% endif %}
       <div class="submit-row">
         {% if mode == "create" %}
           <input type="submit" class="default" value="Создать программу">

@@ -58,6 +58,7 @@ from partner_programs.project_manual_submission_views import (
     ProgramProjectSubmissionApplyView,
     ProgramProjectSubmissionPreviewView,
 )
+from partner_programs.project_form_views import ManagementProjectFormView
 from partner_programs.project_field_views import (
     ManagementProjectFieldsView,
     ManagementProjectFieldView,
@@ -182,6 +183,11 @@ urlpatterns = [
         name="management-material",
     ),
     path("<int:pk>/management/settings/cases/", ManagementCasesView.as_view()),
+    path(
+        "<int:pk>/management/project-form/",
+        ManagementProjectFormView.as_view(),
+        name="management-project-form",
+    ),
     path(
         "<int:pk>/management/projects/<int:link_id>/detach/preview/",
         ProgramProjectDetachPreviewView.as_view(),

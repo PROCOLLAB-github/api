@@ -113,6 +113,7 @@ class PartnerProgramListSerializer(serializers.ModelSerializer):
             "id",
             "name",
             "image_address",
+            "image_framing",
             "short_description",
             "registration_link",
             "datetime_registration_ends",

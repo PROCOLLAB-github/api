@@ -27,6 +27,24 @@ class PartnerProgramListAPITests(TestCase):
         self.assertIn(published.id, program_ids)
         self.assertNotIn(draft.id, program_ids)
 
+    def test_catalog_search_filters_before_pagination_and_includes_logo_framing(self):
+        older = create_partner_program(name="Кейс-чемпионат Первый", draft=False)
+        newer = create_partner_program(name="Кейс-чемпионат Второй", draft=False)
+        newer.image_framing = {"logo": {"x": 40, "y": 55, "zoom": 1.5}}
+        newer.save(update_fields=["image_framing"])
+        create_partner_program(name="Кейс-чемпионат Черновик", draft=True)
+        create_partner_program(name="Хакатон", draft=False)
+
+        query = {"search": "  КЕЙС-чемпионат  ", "limit": 1}
+        first = self.client.get("/programs/", query)
+        second = self.client.get("/programs/", {**query, "offset": 1})
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data["count"], 2)
+        self.assertEqual(first.data["results"][0]["id"], newer.id)
+        self.assertEqual(first.data["results"][0]["image_framing"], newer.image_framing)
+        self.assertEqual(second.data["results"][0]["id"], older.id)
+
     def test_participating_filter_returns_active_programs_for_current_user(self):
         user = create_user(prefix="program-list-member")
         active_program = create_partner_program(
