@@ -14,6 +14,7 @@ from rest_framework.exceptions import APIException, ValidationError
 
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramUserProfile
+from partner_programs.project_team_policy import team_submission_error
 from partner_programs.serializers.fields import PartnerProgramFieldValueUpdateSerializer
 from partner_programs.services.case_fields import validate_case_value
 from partner_programs.services.program_launch import managed_program
@@ -71,7 +72,8 @@ def _team_state(program, link, now, *, lock):
     if lock:
         profiles = profiles.select_for_update()
     registered = set(profiles.values_list("user_id", flat=True))
-    errors = []
+    size_error = team_submission_error(program, len(members))
+    errors = [size_error] if size_error else []
     if members - registered:
         errors.append(
             "Каждый участник команды, включая лидера, должен быть зарегистрирован в программе."
@@ -130,6 +132,8 @@ def _summary(program, link, *, lock=False):
         deadline.isoformat() if deadline else None,
         late,
         sorted(members),
+        program.legacy_team_min_size,
+        program.legacy_team_max_size,
         [
             [field.pk, field.name, field.label, field.field_type, field.is_required, field.options]
             for field in fields

@@ -30,7 +30,16 @@
       <h2 id="launch-checks">Готовность к публикации</h2>
       <ul>
         {% for check in state.checks %}
-          <li><strong>{{ check.title }}</strong> · {% if check.ready %}Готово{% else %}Требует внимания{% endif %}. {{ check.detail }}</li>
+          <li>
+            {% if check.code == "cases" %}
+              <a href="{% url 'admin:partner_programs_partnerprogram_launch_settings' program.pk 'cases' %}#id_options"><strong>{{ check.title }}</strong></a>
+            {% elif check.code == "registration" %}
+              <a href="{% url 'admin:partner_programs_partnerprogram_registration' program.pk %}"><strong>{{ check.title }}</strong></a>
+            {% else %}
+              <strong>{{ check.title }}</strong>
+            {% endif %}
+            · {% if check.ready %}Готово{% else %}Требует внимания{% endif %}. {{ check.detail }}
+          </li>
         {% endfor %}
       </ul>
       {% for warning in state.warnings %}<p>{{ warning }}</p>{% endfor %}
@@ -75,6 +84,7 @@
       {% if preview.registration_link %}
         <p>Ссылка на регистрацию · {{ preview.registration_link }}</p>
       {% endif %}
+      <p><a href="{% url 'admin:partner_programs_partnerprogram_registration' program.pk %}?preview=1">Предпросмотр анкеты регистрации</a></p>
       {% if preview.materials %}
         <h3>Материалы программы</h3>
         <ul>{% for material in preview.materials %}<li>{{ material.title }}</li>{% endfor %}</ul>
@@ -98,6 +108,9 @@
           <a href="{% url 'admin:partner_programs_partnerprogram_launch' program.pk %}">Отмена</a>
         {% else %}
           <input type="submit" class="default" value="Сохранить настройки">
+          {% if section == "cases" %}
+            <button type="submit" class="button" name="next" value="materials">Сохранить и перейти к материалам</button>
+          {% endif %}
           <a href="{% url 'admin:partner_programs_partnerprogram_launch' program.pk %}">Отмена</a>
         {% endif %}
       </div>

@@ -1,5 +1,6 @@
 from django_filters import rest_framework as filters
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 
@@ -12,11 +13,13 @@ from invites.workspace_services import (
     ProjectInvitationServiceError,
     accept_project_invitation,
     decline_project_invitation,
+    require_project_invitation_capacity,
 )
 from notifications.events import (
     notify_project_invite_created,
     notify_project_invite_resolved,
 )
+from projects.models import Project
 
 
 class InviteList(generics.ListCreateAPIView):
@@ -38,6 +41,15 @@ class InviteList(generics.ListCreateAPIView):
             # additional check that the user is the invite's project's leader
             return Response(status=status.HTTP_403_FORBIDDEN)
         with transaction.atomic():
+            project = Project.objects.select_for_update().get(
+                pk=serializer.validated_data["project"].pk
+            )
+            if project.leader_id != request.user.pk:
+                return Response(status=status.HTTP_403_FORBIDDEN)
+            try:
+                require_project_invitation_capacity(project, reserve_pending=True)
+            except ProjectInvitationServiceError as exc:
+                raise ValidationError({"user": exc.detail}, code=exc.code) from exc
             instance = serializer.save(invited_by=request.user)
             notify_project_invite_created(instance)
         headers = self.get_success_headers(serializer.data)

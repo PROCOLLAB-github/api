@@ -348,6 +348,8 @@ class ProgramPublicationAdminMixin:
                 self.message_user(
                     request, "Настройки программы сохранены.", messages.SUCCESS
                 )
+                if section == "cases" and request.POST.get("next") == "materials":
+                    return redirect("admin:program_materials", object_id)
                 return redirect(URL_PREFIX + "launch", object_id)
         return self._render_launch(
             request,
@@ -355,6 +357,7 @@ class ProgramPublicationAdminMixin:
             program=program,
             form=form,
             mode="settings",
+            section=section,
             status=status,
         )
 
