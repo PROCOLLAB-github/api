@@ -275,11 +275,11 @@ jobs:
           def request(url):
               return urlopen(Request(url, headers={'Cache-Control': 'no-cache'}), timeout=12)
 
-          endpoints = ('https://api.procollab.ru/admin/login/', 'https://app.procollab.ru/office/program/all')
+          endpoints = ('https://api.procollab.ru/admin/login/', 'https://app.procollab.ru/', 'https://app.procollab.ru/office/program/all')
           for url in endpoints:
               try:
                   with request(url) as response:
-                      print('PUBLIC_HTTP', urlsplit(url).hostname, response.status, flush=True)
+                      print('PUBLIC_HTTP', urlsplit(url).hostname, urlsplit(url).path, response.status, flush=True)
                       if urlsplit(url).hostname != 'app.procollab.ru':
                           continue
                       styles = Styles()
@@ -294,5 +294,5 @@ jobs:
                               expected = 'var(--ui-primary,var(--ui-accent,var(--accent-dark)))'
                               print('PUBLIC_CREATE_BUTTON_CSS', urlsplit(css_url).path, expected in css, flush=True)
               except Exception as error:
-                  print('PUBLIC_HTTP_ERROR', urlsplit(url).hostname, type(error).__name__, str(error)[:200], flush=True)
+                  print('PUBLIC_HTTP_ERROR', urlsplit(url).hostname, urlsplit(url).path, type(error).__name__, str(error)[:200], flush=True)
           PY
