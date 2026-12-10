@@ -7,7 +7,8 @@ from notifications.events import (
     notify_project_invite_created,
     notify_project_invite_resolved,
 )
-from partner_programs.models import PartnerProgramUserProfile
+from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
+from partner_programs.project_team_policy import project_member_ids
 from projects.models import Collaborator, Project
 
 User = get_user_model()
@@ -93,6 +94,31 @@ def _require_eligible_recipient(*, project: Project, recipient: User) -> None:
         )
 
 
+def require_project_invitation_capacity(project, *, reserve_pending):
+    # The caller locks Project first. Lock its configured programs in a fixed order
+    # so the same limit applies to both organizer settings and accepted invitations.
+    programs = PartnerProgram.objects.filter(
+        pk__in=project.program_links.values("partner_program_id"),
+    ).order_by("pk").select_for_update()
+    limits = [
+        limit for limit in programs.values_list("legacy_team_max_size", flat=True)
+        if limit is not None
+    ]
+    if not limits:
+        return
+    occupied = project_member_ids(project)
+    if reserve_pending:
+        occupied.update(
+            Invite.objects.filter(project=project, is_accepted__isnull=True, is_revoked=False)
+            .values_list("user_id", flat=True)
+        )
+    maximum = min(limits)
+    if len(occupied) >= maximum:
+        raise ProjectInvitationTargetInvalidError(
+            f"В команде может быть не больше {maximum} участников с учётом лидера."
+        )
+
+
 def _lock_invitation_graph(invitation_id: int) -> tuple[Project, Invite]:
     """Блокирует Project и Invite в едином порядке для всех переходов статуса."""
     reference = Invite.objects.only("project_id").get(pk=invitation_id)
@@ -125,6 +151,7 @@ def create_project_invitation(
         )
         if pending.exists():
             raise ProjectInvitationDuplicateError()
+        require_project_invitation_capacity(project, reserve_pending=True)
 
         try:
             # Savepoint сохраняет внешнюю транзакцию пригодной для проверки
@@ -155,6 +182,7 @@ def accept_project_invitation(*, invitation_id: int, actor: User) -> Invite:
         _require_pending(invitation)
         recipient = User.objects.get(pk=invitation.user_id)
         _require_eligible_recipient(project=project, recipient=recipient)
+        require_project_invitation_capacity(project, reserve_pending=False)
 
         Collaborator.objects.create(
             project=project,

@@ -22,6 +22,7 @@ from partner_programs.program_dates import (
     program_date_errors,
     reopens_program_deadline,
 )
+from partner_programs.project_team_policy import TEAM_LIMIT_FIELDS, team_limit_errors
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.native_registration import config_for, native_published, public_link
@@ -40,12 +41,13 @@ BASIC_FIELDS = (
     "registration_link",
     "presentation_address",
     "landing_url",
+    *TEAM_LIMIT_FIELDS,
 )
 FORMATS = tuple(value for value, _ in PartnerProgram.PROGRAM_FORMATS)
 PROJECT_FIELDS = {
     "case_championship": (
         ("solution_description", "Описание решения", "textarea", True),
-        ("project_presentation", "Презентация", "file", True),
+        ("project_presentation", "Презентация", "file", False),
         ("prototype_url", "Ссылка на прототип", "text", False),
     ),
     "hackathon": (
@@ -183,6 +185,12 @@ def save_settings(pk, user, section, data):
     confirm_reopen = values.pop("confirm_reopen", False)
     if section == "dates":
         validate_dates(program, values, confirm_reopen)
+    elif any(field in values for field in TEAM_LIMIT_FIELDS):
+        errors = team_limit_errors(
+            *(values.get(field, getattr(program, field)) for field in TEAM_LIMIT_FIELDS)
+        )
+        if errors:
+            raise ValidationError(errors)
     for field, value in values.items():
         setattr(program, field, value)
     program.save(update_fields=[*values, "datetime_updated"])

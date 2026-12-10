@@ -67,6 +67,23 @@ class ProgramProjectFieldsTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.api.get(self.api_url).data["fields"], [])
 
+    def test_new_fields_are_required_by_default_and_existing_optional_fields_stay_optional(self):
+        old = create_program_field(self.program, is_required=False)
+        self.assertTrue(self.client.get(self.admin_url).context["form"]["is_required"].value())
+        response = self.api.post(
+            self.api_url, {"label": "Новый вопрос", "field_type": "text", "options": []},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        fields = {row["label"]: row for row in response.data["fields"]}
+        self.assertTrue(fields["Новый вопрос"]["is_required"])
+        self.assertEqual(
+            self.api.patch(self.detail(old.pk), {"label": "Старый вопрос"}, format="json").status_code,
+            200,
+        )
+        old.refresh_from_db()
+        self.assertFalse(old.is_required)
+
     def test_used_field_and_options_are_protected_in_both_editors(self):
         field = create_program_field(
             self.program, field_type="select", options=["А", "Б"], show_filter=True

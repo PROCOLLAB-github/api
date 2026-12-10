@@ -96,6 +96,29 @@ class NativeRegistrationAdminTests(TestCase):
         self.assertEqual(self.config().draft["fields"][0]["label"], "Отделение")
         self.assertEqual(self.config().published["fields"][0]["label"], "Факультет")
 
+    def test_interactive_preview_and_materials_redirect_require_valid_save(self):
+        response = self.client.post(
+            self.url, self.payload("preview", **{"fields-0-required": "on"})
+        )
+        preview = response.context["preview"][self.field_id]
+        self.assertTrue(preview.field.required)
+        self.assertFalse(preview.field.disabled)
+        self.assertNotContains(response, 'name="preview-' + self.field_id + '" disabled')
+        self.assertFalse(ProgramRegistration.objects.filter(program=self.program).exists())
+
+        materials = reverse("admin:program_materials", args=[self.program.pk])
+        bad_save = self.client.post(
+            self.url, self.payload("save_and_materials", **{"fields-0-type": "invalid"})
+        )
+        self.assertEqual(bad_save.status_code, 400)
+        self.assertFalse(ProgramRegistration.objects.filter(program=self.program).exists())
+        self.assertRedirects(
+            self.client.post(self.url, self.payload("save_and_materials")), materials
+        )
+        self.assertIsNone(self.config().published)
+        self.assertContains(self.client.get(self.url + "?preview=1"), "Факультет")
+        self.assertEqual(self.config().revision, 1)
+
     def test_stale_revision_keeps_pending_changes_and_imported_options(self):
         self.assertRedirects(
             self.client.post(self.url, self.payload("save", label="Соседний черновик")),

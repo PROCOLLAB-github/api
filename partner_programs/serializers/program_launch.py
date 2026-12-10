@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from rest_framework import serializers
 
 from partner_programs.models import PartnerProgram
+from partner_programs.project_team_policy import MAX_TEAM_SIZE, TEAM_LIMIT_FIELDS
 from partner_programs.services.program_launch import BASIC_FIELDS, DATE_FIELDS
 
 
@@ -97,6 +98,14 @@ class SettingsInput(StrictInput):
                     required=False, allow_blank=True, allow_null=True
                 ),
                 image_framing=ImageFramingField(required=False),
+            )
+            fields.update(
+                {
+                    key: serializers.IntegerField(
+                        required=False, allow_null=True, max_value=MAX_TEAM_SIZE
+                    )
+                    for key in TEAM_LIMIT_FIELDS
+                }
             )
         return fields
 

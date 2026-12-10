@@ -17,7 +17,9 @@ ADMIN_PROJECT_FIELD = "admin:program_project_field"
 class ProjectFieldAdminForm(forms.Form):
     label = forms.CharField(label="Название поля", max_length=256)
     field_type = forms.ChoiceField(label="Тип поля", choices=PartnerProgramField.FIELD_TYPES)
-    is_required = forms.BooleanField(label="Обязательное поле", required=False)
+    is_required = forms.BooleanField(
+        label="Обязательное поле", required=False, initial=service.REQUIRED_BY_DEFAULT
+    )
     help_text = forms.CharField(
         label="Подсказка для команды", max_length=4000, required=False, widget=forms.Textarea
     )

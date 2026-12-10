@@ -20,13 +20,14 @@ from partner_programs.services.project_field_definitions import (
 
 
 EDITABLE_TYPES = {"text", "textarea", "checkbox", "select"}
+REQUIRED_BY_DEFAULT = True
 UNAVAILABLE_TYPE = "Этот тип пока недоступен для заполнения в кабинете участника."
 
 
 class ProjectFieldInput(StrictInput):
     label = serializers.CharField(max_length=256)
     field_type = serializers.ChoiceField(choices=PartnerProgramField.FIELD_TYPES)
-    is_required = serializers.BooleanField()
+    is_required = serializers.BooleanField(required=False, default=REQUIRED_BY_DEFAULT)
     help_text = serializers.CharField(
         required=False, allow_blank=True, default="", max_length=4000
     )

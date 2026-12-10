@@ -208,13 +208,12 @@ FieldFormSet = formset_factory(
 
 
 def preview_form(schema):
-    form = forms.Form()
+    form = forms.Form(prefix="preview")
     for field in schema["fields"]:
         common = {
             "label": field["label"],
             "help_text": field["help_text"],
             "required": field["required"],
-            "disabled": True,
         }
         kind = field["type"]
         if kind in CHOICE_TYPES and field["source"] == "universities":
@@ -227,6 +226,8 @@ def preview_form(schema):
         elif kind in CHOICE_TYPES:
             options = REGIONS if field["source"] == "regions" else field["options"]
             choices = [(value, value) for value in options]
+            if kind != "multiselect":
+                choices.insert(0, ("", "Выберите вариант"))
             if field["allow_other"]:
                 choices.append(("__other__", "Другое"))
             field_class = (
@@ -306,7 +307,10 @@ class ProgramRegistrationAdminMixin:
             ],
             prefix="fields",
         )
+        preview_mode = state["draft"]["mode"]
         preview = None
+        if post is None and request.GET.get("preview") == "1":
+            preview = preview_form(state["draft"])
         status = 200
         if post is not None:
             form_valid = form.is_valid()
@@ -315,21 +319,24 @@ class ProgramRegistrationAdminMixin:
             if add_error:
                 form.add_error(None, add_error)
                 status = 400
-            elif action not in ("add", "import", "preview", "save", "publish"):
+            elif action not in ("add", "import", "preview", "save", "save_and_materials", "publish"):
                 form.add_error(None, "Выберите действие с анкетой.")
                 status = 400
             elif not (form_valid and fields_valid):
                 status = 400
-            elif action in ("preview", "save", "publish"):
+            elif action in ("preview", "save", "save_and_materials", "publish"):
                 try:
-                    schema = fields.schema(
-                        form.cleaned_data["mode"], publishing=action == "publish"
-                    )
+                    preview_mode = form.cleaned_data["mode"]
+                    schema = fields.schema(preview_mode, publishing=action == "publish")
                     if action == "preview":
                         preview = preview_form(schema)
                     else:
                         self._save_registration(request, program, form, schema, action)
-                        return redirect(REGISTRATION_ADMIN_URL, program.pk)
+                        destination = (
+                            "admin:program_materials" if action == "save_and_materials"
+                            else REGISTRATION_ADMIN_URL
+                        )
+                        return redirect(destination, program.pk)
                 except APIException as error:
                     status = error.status_code
                     if (
@@ -353,6 +360,7 @@ class ProgramRegistrationAdminMixin:
                 "form": form,
                 "fields": fields,
                 "preview": preview,
+                "preview_mode": preview_mode,
                 "state": state,
                 "registration_link": (state["link"] or "")
                 if (state["link"] or "").lower().startswith(("https://", "http://"))

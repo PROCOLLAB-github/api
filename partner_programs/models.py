@@ -21,6 +21,7 @@ from partner_programs.registration_models import (  # noqa: F401
     RegistrationConnectionRequest,
     ProgramRegistration,
 )
+from partner_programs.project_team_policy import team_limit_errors
 from projects.models import Project
 
 User = get_user_model()
@@ -265,6 +266,18 @@ class PartnerProgram(models.Model):
         verbose_name="Максимальный размер команды",
         help_text="Количество принятых участников с учетом капитана",
     )
+    legacy_team_min_size = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Минимальный размер команды проекта",
+        help_text="Количество участников с учётом лидера. Пустое поле снимает ограничение.",
+    )
+    legacy_team_max_size = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        verbose_name="Максимальный размер команды проекта",
+        help_text="Количество участников с учётом лидера. Пустое поле снимает ограничение.",
+    )
     datetime_registration_ends = models.DateTimeField(
         verbose_name="Дата окончания регистрации",
         null=True,
@@ -315,7 +328,7 @@ class PartnerProgram(models.Model):
     def clean(self):
         """Проверяет согласованность формата участия и размеров команды."""
         super().clean()
-        errors = {}
+        errors = team_limit_errors(self.legacy_team_min_size, self.legacy_team_max_size)
 
         if self.participation_format == self.PARTICIPATION_FORMAT_INDIVIDUAL_ONLY:
             if self.team_min_size is not None:
@@ -438,6 +451,22 @@ class PartnerProgram(models.Model):
                     )
                 ),
                 name="program_team_sizes_match_format",
+            ),
+            models.CheckConstraint(
+                check=models.Q(legacy_team_min_size__isnull=True)
+                | models.Q(legacy_team_min_size__gte=1),
+                name="program_project_team_min_positive",
+            ),
+            models.CheckConstraint(
+                check=models.Q(legacy_team_max_size__isnull=True)
+                | models.Q(legacy_team_max_size__gte=1),
+                name="program_project_team_max_positive",
+            ),
+            models.CheckConstraint(
+                check=models.Q(legacy_team_min_size__isnull=True)
+                | models.Q(legacy_team_max_size__isnull=True)
+                | models.Q(legacy_team_max_size__gte=models.F("legacy_team_min_size")),
+                name="program_project_team_ordered",
             ),
         ]
 

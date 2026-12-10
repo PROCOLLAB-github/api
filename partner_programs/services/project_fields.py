@@ -6,7 +6,8 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from partner_programs.models import PartnerProgramFieldValue, PartnerProgramProject
+from partner_programs.models import PartnerProgram, PartnerProgramFieldValue, PartnerProgramProject
+from partner_programs.project_team_policy import project_member_ids, team_submission_error
 from partner_programs.serializers import (
     PartnerProgramFieldSerializer,
     PartnerProgramFieldValueUpdateSerializer,
@@ -108,15 +109,27 @@ def update_program_link_fields(link_id, user, data):
 
 @transaction.atomic
 def submit_program_project(link_id, user):
-    """Freeze a link only after current case validation, under the same lock as PUT."""
+    """Freeze a link after validating the case and team against current settings."""
+    reference = get_program_link(link_id)
+    require_link_leader(reference, user)
+    project = get_object_or_404(
+        Project.objects.select_for_update(no_key=True), pk=reference.project_id
+    )
+    program = get_object_or_404(
+        PartnerProgram.objects.select_for_update(), pk=reference.partner_program_id
+    )
     link = get_program_link(link_id, for_update=True)
     require_link_leader(link, user)
     if not link.partner_program.is_competitive:
         raise ValidationError({"detail": "Программа не является конкурсной."})
     if link.submitted:
         raise ValidationError({"detail": "Проект уже был сдан на проверку."})
-    if not link.partner_program.is_project_submission_open():
+    if not program.is_project_submission_open():
         raise ValidationError({"detail": "Срок подачи проектов в программу завершён."})
+    if program.legacy_team_min_size is not None or program.legacy_team_max_size is not None:
+        error = team_submission_error(program, len(project_member_ids(project)))
+        if error:
+            raise ValidationError({"detail": error})
     try:
         validate_case_before_submission(link)
     except DjangoValidationError as error:
