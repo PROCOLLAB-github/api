@@ -5,7 +5,7 @@ from rest_framework.exceptions import APIException, PermissionDenied
 
 from partner_programs.models import PartnerProgramProject, PartnerProgramUserProfile
 from partner_programs.services.project_analytics import (
-    _annotated_solution_rows,
+    project_evaluation_rows,
     _participant_metrics,
     participants_without_team_rows,
 )
@@ -40,7 +40,7 @@ def organizer_widget_metrics(program):
     он учитывает и лидеров, и Collaborator, включая связанные черновики.
     """
     participants = _participant_metrics(program.pk)
-    solutions = _annotated_solution_rows(program).aggregate(
+    solutions = project_evaluation_rows(program).aggregate(
         created=Count("pk"), submitted=Count("pk", filter=Q(submitted=True))
     )
     return {
@@ -116,7 +116,7 @@ def participant_widget_metrics(program, user):
     }
     if link_id is None:
         return result
-    link = _annotated_solution_rows(program).select_related("project").get(pk=link_id)
+    link = project_evaluation_rows(program).select_related("project").get(pk=link_id)
     result["participant_project"] = {
         "id": link.project_id,
         "name": link.project.name,
