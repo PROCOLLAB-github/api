@@ -266,6 +266,7 @@ class PartnerProgram(models.Model):
         verbose_name="Максимальный размер команды",
         help_text="Количество принятых участников с учетом капитана",
     )
+    project_sections = models.JSONField(default=dict, blank=True, verbose_name="Разделы проекта")
     legacy_team_min_size = models.PositiveIntegerField(
         null=True,
         blank=True,
@@ -1486,6 +1487,8 @@ class PartnerProgramProject(models.Model):
         null=True, blank=True, verbose_name="Дата сдачи проекта"
     )
 
+    submitted_form = models.JSONField(null=True, blank=True, editable=False)
+
     def can_edit(self, user: User) -> bool:
         if not user or not user.is_authenticated:
             return False
@@ -1515,6 +1518,7 @@ class PartnerProgramField(models.Model):
         ("select", "Выпадающий список"),
         ("radio", "Радио-кнопка"),
         ("file", "Файл"),
+        ("url", "Ссылка"),
     ]
 
     partner_program = models.ForeignKey(
@@ -1524,6 +1528,7 @@ class PartnerProgramField(models.Model):
     label = models.CharField(max_length=256, verbose_name="Отображаемое название")
     field_type = models.CharField(max_length=20, choices=FIELD_TYPES)
     is_required = models.BooleanField(default=False)
+    is_visible = models.BooleanField(default=True, verbose_name="Показывать в форме")
     help_text = models.TextField(blank=True, null=True)
     show_filter = models.BooleanField(default=False)
     options = models.TextField(

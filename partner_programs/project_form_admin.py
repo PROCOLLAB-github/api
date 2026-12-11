@@ -8,12 +8,31 @@ from rest_framework.exceptions import APIException
 
 from partner_programs.admin_publication import ProgramCaseForm, _error_text
 from partner_programs.models import PartnerProgramField
+from partner_programs.project_form_policy import PROJECT_SECTIONS
 from partner_programs.project_field_admin import ProjectFieldAdminForm
 from partner_programs.project_team_policy import MAX_TEAM_SIZE
 from partner_programs.services.program_launch import managed_program
-from partner_programs.services.project_form import project_form_data, save_project_form
+from partner_programs.services.project_form import FORM_TYPES, project_form_data, save_project_form
 
 ADMIN_PROJECT_FORM = "admin:partner_programs_partnerprogram_project_form"
+
+
+SECTION_LABELS = {
+    "partners": "Партнёры",
+    "achievements": "Достижения",
+    "vacancies": "Вакансии",
+    "program_data": "Данные программы",
+}
+
+
+def visibility_choice(label):
+    return forms.TypedChoiceField(
+        label=label,
+        choices=(("", "Без изменений"), ("show", "Показывать"), ("hide", "Скрыть")),
+        coerce=lambda value: value == "show",
+        required=False,
+        empty_value=None,
+    )
 
 
 class ProjectFormSettings(ProgramCaseForm):
@@ -31,13 +50,23 @@ class ProjectFormSettings(ProgramCaseForm):
         required=False,
     )
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for key in PROJECT_SECTIONS:
+            self.fields[key] = visibility_choice(SECTION_LABELS[key])
+
 
 class ProjectFormField(ProjectFieldAdminForm):
+    is_visible = visibility_choice("Видимость поля")
     id = forms.IntegerField(widget=forms.HiddenInput, min_value=1, required=False)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["field_type"].choices = PartnerProgramField.FIELD_TYPES
+        current_type = self.initial.get("field_type")
+        choices = {current_type} if self.initial.get("standard") else {*FORM_TYPES, current_type}
+        self.fields["field_type"].choices = [
+            (key, label) for key, label in PartnerProgramField.FIELD_TYPES if key in choices
+        ]
         self.fields["field_type"].initial = "text"
 
 
@@ -57,12 +86,18 @@ def project_form_admin(request, object_id, *, model_admin):
             "options": "\n".join(case["name"] for case in snapshot["cases"]),
             "team_min_size": snapshot["team_min_size"],
             "team_max_size": snapshot["team_max_size"],
+            **{key: "show" if visible else "hide" for key, visible in snapshot["sections"].items()},
         },
     )
     fields = ProjectFormFields(
         payload,
         initial=[
-            {**row, "options": "\n".join(row["options"])} for row in snapshot["fields"]
+            {
+                **row,
+                "options": "\n".join(row["options"]),
+                "is_visible": "show" if row["is_visible"] else "hide",
+            }
+            for row in snapshot["fields"]
         ],
     )
     status = 200
@@ -71,8 +106,10 @@ def project_form_admin(request, object_id, *, model_admin):
         if form.is_valid() and fields.is_valid():
             data = form.cleaned_data
             data["cases"] = data.pop("options")
+            sections = {key: data.pop(key) for key in PROJECT_SECTIONS}
+            data["sections"] = {key: value for key, value in sections.items() if value is not None}
             data["fields"] = [
-                {key: value for key, value in row.items() if key != "DELETE"}
+                {key: value for key, value in row.items() if key != "DELETE" and value is not None}
                 for row in fields.cleaned_data
                 if row and not row["DELETE"]
             ]

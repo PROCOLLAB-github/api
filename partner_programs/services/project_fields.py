@@ -6,13 +6,15 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
+from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgram, PartnerProgramFieldValue, PartnerProgramProject
+from partner_programs.project_form_policy import project_sections, visible_project_fields
 from partner_programs.project_team_policy import project_member_ids, team_submission_error
 from partner_programs.serializers import (
     PartnerProgramFieldSerializer,
     PartnerProgramFieldValueUpdateSerializer,
 )
-from partner_programs.services.case_fields import validate_case_before_submission
+from partner_programs.services.case_fields import validate_case_before_submission, validate_case_value
 from projects.models import Project
 from projects.access import has_program_link_read_access
 
@@ -57,10 +59,44 @@ def program_link_fields(link_id, user):
     link = get_program_link(link_id)
     if not has_program_link_read_access(user, link):
         raise PermissionDenied("У вас нет доступа к полям этой программы проекта.")
+    return program_link_status(link) | program_link_form(link)
+
+
+def program_link_form_definition(program, *, legacy_submitted=False):
+    fields = (
+        program.fields.order_by("pk")
+        if legacy_submitted
+        else visible_project_fields(program)
+    )
+    return {
+        "sections": project_sections(program),
+        "fields": list(PartnerProgramFieldSerializer(fields, many=True).data),
+    }
+
+
+def preserve_legacy_submitted_forms(program):
+    legacy_links = program.program_projects.filter(submitted=True, submitted_form__isnull=True)
+    if legacy_links.exists():
+        legacy_links.update(
+            submitted_form=program_link_form_definition(program, legacy_submitted=True)
+        )
+
+
+def program_link_form(link):
+    program = link.partner_program
+    definition = (
+        link.submitted_form if link.submitted and link.submitted_form is not None else None
+    )
+    if definition is None:
+        definition = program_link_form_definition(program, legacy_submitted=link.submitted)
     values = dict(link.field_values.values_list("field_id", "value_text"))
-    fields = PartnerProgramFieldSerializer(
-        link.partner_program.fields.order_by("pk"), many=True
-    ).data
+    return {
+        "sections": definition["sections"],
+        "fields": [{**field, "value": values.get(field["id"])} for field in definition["fields"]],
+    }
+
+
+def program_link_status(link):
     program = link.partner_program
     submission_open = program.is_project_submission_open()
     return {
@@ -72,25 +108,29 @@ def program_link_fields(link_id, user):
         "submission_open": submission_open,
         "submission_deadline": program.get_project_submission_deadline(),
         "can_submit": program.is_competitive and not link.submitted and submission_open,
-        "fields": [{**field, "value": values.get(field["id"])} for field in fields],
     }
 
 
 @transaction.atomic
 def update_program_link_fields(link_id, user, data):
     """Atomic partial update; link lock also serializes this write with submission."""
+    reference = get_program_link(link_id)
+    require_link_leader(reference, user)
+    program = PartnerProgram.objects.select_for_update().get(pk=reference.partner_program_id)
     link = get_program_link(link_id, for_update=True)
     require_link_leader(link, user)
-    if link.partner_program.is_competitive and link.submitted:
+    if program.is_competitive and link.submitted:
         raise ValidationError(
             {
                 "detail": "Нельзя изменять значения полей программы после сдачи проекта на проверку."
             }
         )
     # Lock definitions before validation, so removing an option cannot race a choice.
-    list(link.partner_program.fields.select_for_update().order_by("pk"))
+    list(program.fields.select_for_update().order_by("pk"))
     serializer = PartnerProgramFieldValueUpdateSerializer(
-        data=data, many=True, context={"program": link.partner_program}
+        data=data,
+        many=True,
+        context={"program": program, "allow_incomplete": program.is_competitive},
     )
     serializer.is_valid(raise_exception=True)
     field_ids = [item["field"].pk for item in serializer.validated_data]
@@ -98,6 +138,9 @@ def update_program_link_fields(link_id, user, data):
         raise ValidationError({"detail": "В запросе не должны повторяться field_id."})
     try:
         for item in serializer.validated_data:
+            if not item.get("value_text"):
+                link.field_values.filter(field=item["field"]).delete()
+                continue
             PartnerProgramFieldValue.objects.update_or_create(
                 program_project=link,
                 field=item["field"],
@@ -130,15 +173,49 @@ def submit_program_project(link_id, user):
         error = team_submission_error(program, len(project_member_ids(project)))
         if error:
             raise ValidationError({"detail": error})
+    list(program.fields.select_for_update().order_by("pk"))
     try:
         validate_case_before_submission(link)
     except DjangoValidationError as error:
         raise ValidationError({"detail": error.messages[0]})
+    fields = visible_project_fields(program).exclude(name=PROGRAM_CASE_FIELD_NAME)
+    values = dict(link.field_values.values_list("field_id", "value_text"))
+    _, errors = submission_field_checks(fields, values)
+    if errors:
+        raise ValidationError({"detail": errors[0]})
     mark_program_link_submitted(link)
+
+
+def submission_field_checks(fields, values):
+    checks, errors = [], []
+    validator = PartnerProgramFieldValueUpdateSerializer()
+    for field in fields:
+        value = values.get(field.pk)
+        is_case = field.name == PROGRAM_CASE_FIELD_NAME
+        if not (field.is_required or is_case):
+            continue
+        error = ""
+        if is_case:
+            try:
+                validate_case_value(field, value)
+            except DjangoValidationError as exc:
+                error = exc.messages[0]
+        elif not (value or "").strip():
+            error = f"Заполните поле «{field.label}»."
+        else:
+            try:
+                validator.validate({"field": field, "value_text": value})
+            except ValidationError:
+                error = f"Проверьте значение поля «{field.label}»."
+        checks.append({"label": field.label, "ready": not error})
+        if error:
+            errors.append(error)
+    return checks, errors
 
 
 def mark_program_link_submitted(link):
     """Persist the same link-level state for participant and organizer submissions."""
     link.submitted = True
     link.datetime_submitted = timezone.now()
-    link.save(update_fields=["submitted", "datetime_submitted", "datetime_updated"])
+    link.submitted_form = program_link_form_definition(link.partner_program)
+    link.save(update_fields=["submitted", "submitted_form", "datetime_submitted", "datetime_updated"])

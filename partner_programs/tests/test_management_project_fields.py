@@ -112,7 +112,7 @@ class ProgramProjectFieldsTests(TestCase):
         self.assertTrue(field.show_filter)
 
     def test_legacy_types_can_be_read_and_edited_but_cannot_be_enabled(self):
-        for field_type, options in (("file", []), ("radio", ["А"])):
+        for field_type, options in (("radio", ["А"]),):
             with self.subTest(field_type=field_type):
                 payload = {
                     "label": "Старое поле",

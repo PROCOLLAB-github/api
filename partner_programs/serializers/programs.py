@@ -325,9 +325,7 @@ class PartnerProgramFieldValueSerializer(serializers.ModelSerializer):
         ]
 
     def get_value(self, obj):
-        if obj.field.field_type == "file":
-            return obj.value_file.link if obj.value_file else None
-        return obj.value_text
+        return obj.get_value()
 
 
 class PartnerProgramFieldSerializer(serializers.ModelSerializer):

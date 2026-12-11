@@ -1,6 +1,11 @@
 from urllib.parse import urlparse
 
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.validators import URLValidator
 from rest_framework import serializers
+
+from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
+from partner_programs.project_form_policy import visible_project_fields
 
 from partner_programs.models import PartnerProgramField
 
@@ -11,9 +16,9 @@ class ProgramFieldReference(serializers.PrimaryKeyRelatedField):
     def get_queryset(self):
         queryset = super().get_queryset()
         program = self.context.get("program")
-        return (
-            queryset.filter(partner_program=program) if program is not None else queryset
-        )
+        if program is not None:
+            return queryset.filter(pk__in=visible_project_fields(program))
+        return queryset
 
 
 class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
@@ -32,6 +37,14 @@ class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
         field = attrs.get("field")
         value_text = attrs.get("value_text")
 
+        if (
+            self.context.get("allow_incomplete")
+            and field.name != PROGRAM_CASE_FIELD_NAME
+            and not value_text
+        ):
+            attrs["value_text"] = ""
+            return attrs
+
         validator = self._get_validator(field)
         validator(field, value_text, attrs)
 
@@ -45,6 +58,7 @@ class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
             "select": self._validate_select,
             "radio": self._validate_radio,
             "file": self._validate_file,
+            "url": self._validate_url,
         }
         try:
             return validators[field.field_type]
@@ -123,7 +137,7 @@ class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
             if value is None or value == "":
                 raise serializers.ValidationError("Файл обязателен для этого поля.")
 
-        if value is not None:
+        if value:
             if not isinstance(value, str):
                 raise serializers.ValidationError(
                     "Ожидается строковое значение для поля 'file'."
@@ -133,6 +147,16 @@ class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
                 raise serializers.ValidationError(
                     "Ожидается корректная ссылка (URL) на файл."
                 )
+
+    def _validate_url(self, field: PartnerProgramField, value, attrs):
+        if not value:
+            if field.is_required:
+                raise serializers.ValidationError("Ссылка обязательна для этого поля.")
+            return
+        try:
+            URLValidator(schemes=("http", "https"))(value)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError("Укажите корректную ссылку http или https.") from error
 
     def _is_valid_url(self, url: str) -> bool:
         try:

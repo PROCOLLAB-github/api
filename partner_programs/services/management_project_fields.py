@@ -19,7 +19,7 @@ from partner_programs.services.project_field_definitions import (
 )
 
 
-EDITABLE_TYPES = {"text", "textarea", "checkbox", "select"}
+EDITABLE_TYPES = {"text", "textarea", "checkbox", "select", "file", "url"}
 REQUIRED_BY_DEFAULT = True
 UNAVAILABLE_TYPE = "Этот тип пока недоступен для заполнения в кабинете участника."
 
@@ -47,6 +47,7 @@ def field_data(field):
         "label": field.label,
         "field_type": field.field_type,
         "is_required": field.is_required,
+        "is_visible": field.is_visible,
         "help_text": field.help_text or "",
         "options": field.get_options_list(),
         "answers_count": field.answers_count,
@@ -79,7 +80,7 @@ def _options(field_type, options):
 
 
 @transaction.atomic
-def save_project_field(program_id, user, payload, field_id=None):
+def save_project_field(program_id, user, payload, field_id=None, *, is_visible=None):
     program = managed_program(program_id, user, lock=True)
     inputs = ProjectFieldInput(data=payload, partial=field_id is not None)
     inputs.is_valid(raise_exception=True)
@@ -105,6 +106,8 @@ def save_project_field(program_id, user, payload, field_id=None):
         "options" in data and data["options"] != field.get_options_list()
     ):
         field.options = _options(field_type, data.get("options", []))
+    if is_visible is not None:
+        field.is_visible = is_visible
     for key in ("label", "field_type", "is_required", "help_text"):
         if key in data:
             setattr(field, key, data[key])

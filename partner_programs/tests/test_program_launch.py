@@ -102,6 +102,20 @@ class ProgramLaunchTests(TestCase):
             view.assert_not_called()
         self.assertFalse(program.users.exists())
 
+    def test_case_template_uses_link_fields_and_section_defaults(self):
+        program = self.create_draft("case_championship")
+        self.assertEqual(program.project_sections, dict.fromkeys(("partners", "achievements", "vacancies"), False))
+        self.assertEqual(
+            dict((name, (kind, required)) for name, kind, required in
+                 program.fields.values_list("name", "field_type", "is_required")),
+            {
+                "project_description": ("textarea", False),
+                "solution_description": ("textarea", True),
+                "project_presentation": ("file", True),
+                "prototype_url": ("url", False),
+            },
+        )
+
     @patch("partner_programs.services.registration.send_email.delay")
     def test_publish_return_and_republish_preserve_existing_records(self, email):
         program = self.create_draft("case_championship")

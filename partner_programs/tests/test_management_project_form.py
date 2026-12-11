@@ -1,3 +1,8 @@
+from importlib import import_module
+from types import SimpleNamespace
+
+from django.apps import apps
+from django.db import connection
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -7,6 +12,8 @@ from partner_programs.tests.helpers import (
     create_partner_program,
     create_program_field,
     create_program_project,
+    create_program_member,
+    project_apply_payload,
     create_user,
 )
 
@@ -85,6 +92,20 @@ class ProgramProjectFormTests(TestCase):
         self.assertEqual(self.answer.value_text, "Ответ")
         self.assertEqual(self.answer.field_id, self.field.pk)
 
+    def test_migration_snapshots_legacy_submitted_form_without_rewriting_answers(self):
+        migration = import_module("partner_programs.migrations.0038_program_project_form")
+        draft = create_program_project(self.program)
+        migration.snapshot_existing_submissions(apps, SimpleNamespace(connection=connection))
+
+        self.link.refresh_from_db()
+        draft.refresh_from_db()
+        self.assertIsNone(draft.submitted_form)
+        self.assertTrue(all(self.link.submitted_form["sections"].values()))
+        rows = {row["id"]: row for row in self.link.submitted_form["fields"]}
+        self.assertEqual(rows[self.case.pk]["options"], ["Выбранный кейс", "Свободный кейс"])
+        self.assertFalse(rows[self.field.pk]["is_required"])
+        self.assert_answers_preserved()
+
     def test_roundtrip_preserves_used_cases_answers_and_submission(self):
         state = self.snapshot()
         self.assertTrue(state["has_projects"])
@@ -151,15 +172,131 @@ class ProgramProjectFormTests(TestCase):
                     "form-0-label": "Подпись из админки",
                     "form-0-field_type": "select",
                     "form-0-options": "Ответ\nДругой ответ",
+                    "form-0-is_visible": "hide",
+                    "vacancies": "hide",
                     "form-1-field_type": "text",
                     "form-1-is_required": "on",
                 },
             )
             self.assertEqual(response.status_code, expected_status)
-        self.assertEqual(self.snapshot()["fields"][0]["label"], "Подпись из админки")
+        state = self.snapshot()
+        self.assertEqual(state["fields"][0]["label"], "Подпись из админки")
+        self.assertFalse(state["fields"][0]["is_visible"])
+        self.assertFalse(state["sections"]["vacancies"])
         stale = self.api.put(self.url, payload, format="json")
         self.assertEqual(stale.status_code, 409, stale.data)
         self.assert_answers_preserved()
+
+    def test_visibility_uses_current_form_for_drafts_and_history_for_submitted(self):
+        draft = create_program_project(self.program)
+        draft_url = reverse("partner_programs:partner-program-project-fields", args=[draft.pk])
+        submitted_url = reverse("partner_programs:partner-program-project-fields", args=[self.link.pk])
+        self.assertIn(self.field.pk, {row["id"] for row in self.api.get(draft_url).data["fields"]})
+
+        payload = self.payload()
+        payload["fields"][0].update(is_visible=False, is_required=True)
+        payload["sections"] = {"partners": False}
+        response = self.api.put(self.url, payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(response.data["fields"][0]["can_delete"])
+        self.assertFalse(response.data["fields"][0]["is_visible"])
+
+        leader = APIClient()
+        leader.force_authenticate(draft.project.leader)
+        self.assertFalse(leader.get(draft_url).data["sections"]["partners"])
+        self.assertNotIn(self.field.pk, {row["id"] for row in leader.get(draft_url).data["fields"]})
+        hidden_write = leader.put(
+            draft_url, [{"field_id": self.field.pk, "value_text": "Ответ"}], format="json"
+        )
+        self.assertEqual(hidden_write.status_code, 400, hidden_write.data)
+
+        submitted = self.api.get(submitted_url).data
+        self.assertTrue(submitted["sections"]["partners"])
+        historical = next(row for row in submitted["fields"] if row["id"] == self.field.pk)
+        self.assertEqual(historical["value"], "Ответ")
+        self.assertFalse(historical["is_required"])
+
+        restore = self.payload()
+        restore["fields"][0]["is_visible"] = True
+        self.assertEqual(self.api.put(self.url, restore, format="json").status_code, 200)
+        self.assertIn(self.field.pk, {row["id"] for row in leader.get(draft_url).data["fields"]})
+        self.assert_answers_preserved()
+
+    def test_submission_validates_visible_required_fields_and_freezes_the_form(self):
+        self.program.is_competitive = True
+        self.program.save(update_fields=["is_competitive"])
+        link = create_program_project(self.program)
+        participant = APIClient()
+        participant.force_authenticate(link.project.leader)
+        fields_url = reverse("partner_programs:partner-program-project-fields", args=[link.pk])
+        submit_url = reverse("partner_programs:partner-program-project-submit", args=[link.pk])
+        payload = self.payload()
+        payload.pop("team_min_size")
+        payload.pop("team_max_size")
+        payload["fields"][0]["is_required"] = True
+        self.assertEqual(self.api.put(self.url, payload, format="json").status_code, 200)
+        result = participant.put(
+            fields_url, [{"field_id": self.case.pk, "value_text": "Выбранный кейс"}], format="json"
+        )
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(participant.post(submit_url).status_code, 400)
+
+        payload = self.payload()
+        payload.pop("team_min_size")
+        payload.pop("team_max_size")
+        payload["fields"][0]["is_visible"] = False
+        self.assertEqual(self.api.put(self.url, payload, format="json").status_code, 200)
+        result = participant.post(submit_url)
+        self.assertEqual(result.status_code, 200, result.data)
+        link.refresh_from_db()
+        self.assertTrue(link.submitted)
+        self.assertEqual([row["name"] for row in link.submitted_form["fields"]], ["case"])
+
+        payload = self.payload()
+        payload.pop("team_min_size")
+        payload.pop("team_max_size")
+        payload["fields"][0]["is_visible"] = True
+        self.assertEqual(self.api.put(self.url, payload, format="json").status_code, 200)
+        self.assertEqual([row["name"] for row in participant.get(fields_url).data["fields"]], ["case"])
+
+    def test_file_and_url_types_and_program_section_on_apply(self):
+        payload = self.payload()
+        payload["fields"] += [
+            {"label": "Презентация", "field_type": "file", "options": []},
+            {"label": "Прототип", "field_type": "url", "options": []},
+        ]
+        response = self.api.put(self.url, payload, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        fields = {row["field_type"]: row["id"] for row in response.data["fields"]}
+        user = create_user(is_active=True)
+        create_program_member(self.program, user=user)
+        participant = APIClient()
+        participant.force_authenticate(user)
+        apply_url = reverse("partner_programs:partner-program-project-apply", args=[self.program.pk])
+        result = participant.get(apply_url)
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertTrue(result.data["sections"]["program_data"])
+        self.assertEqual({"file", "url"} - {row["field_type"] for row in result.data["program_fields"]}, set())
+
+        values = [
+            {"field_id": fields["file"], "value_text": "https://example.com/slides.pdf"},
+            {"field_id": fields["url"], "value_text": "javascript:alert(1)"},
+        ]
+        result = participant.post(apply_url, project_apply_payload(program_field_values=values), format="json")
+        self.assertEqual(result.status_code, 400, result.data)
+        values[1]["value_text"] = "https://example.com/prototype"
+        result = participant.post(apply_url, project_apply_payload(program_field_values=values), format="json")
+        self.assertEqual(result.status_code, 201, result.data)
+        link_url = reverse("partner_programs:partner-program-project-fields", args=[result.data["program_link_id"]])
+        self.assertEqual(
+            {row["value"] for row in participant.get(link_url).data["fields"] if row["value"]},
+            {row["value_text"] for row in values},
+        )
+
+        payload = self.payload()
+        payload["sections"] = {"program_data": False}
+        self.assertEqual(self.api.put(self.url, payload, format="json").status_code, 200)
+        self.assertEqual([row["name"] for row in participant.get(apply_url).data["program_fields"]], ["case"])
 
     def test_other_program_organizer_cannot_read_or_save(self):
         payload = self.payload()

@@ -47,6 +47,8 @@ def validate_program_case_configuration(field):
     errors = {}
     if field.field_type != "select":
         errors["field_type"] = "Системный кейс должен быть полем select."
+    if not field.is_visible:
+        errors["is_visible"] = "Кейс должен быть доступен в форме сдачи."
     if not field.is_required:
         errors["is_required"] = "Кейс обязателен перед сдачей проекта."
     if not field.show_filter:

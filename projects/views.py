@@ -23,6 +23,7 @@ from partner_programs.models import (
     PartnerProgramProject,
     PartnerProgramUserProfile,
 )
+from projects.access import has_program_link_read_access
 from projects.exceptions import CollaboratorDoesNotExist
 from projects.cover_reset import reset_project_cover
 from projects.filters import ProjectFilter
@@ -157,12 +158,21 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
+        context = self.get_serializer_context()
+        link_id = request.query_params.get("program_link_id")
+        if link_id is not None:
+            if not link_id.isascii() or not link_id.isdecimal() or len(link_id) > 19:
+                raise NotFound("Связь проекта с программой не найдена.")
+            link = get_object_or_404(
+                instance.program_links.select_related("project", "partner_program"),
+                pk=link_id,
+            )
+            if not has_program_link_read_access(request.user, link):
+                raise NotFound("Связь проекта с программой не найдена.")
+            context["program_link"] = link
         if request.user.is_authenticated:
             add_view(instance, request.user)
-        else:
-            # TODO: add view adding for users who are not logged in
-            pass
-        serializer = self.get_serializer(instance)
+        serializer = self.get_serializer(instance, context=context)
         return Response(serializer.data)
 
     def put(self, request, pk, **kwargs):

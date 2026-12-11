@@ -47,14 +47,14 @@ FORMATS = tuple(value for value, _ in PartnerProgram.PROGRAM_FORMATS)
 PROJECT_FIELDS = {
     "case_championship": (
         ("solution_description", "Описание решения", "textarea", True),
-        ("project_presentation", "Презентация", "file", False),
-        ("prototype_url", "Ссылка на прототип", "text", False),
+        ("project_presentation", "Презентация", "file", True),
+        ("prototype_url", "Ссылка на прототип", "url", False),
     ),
     "hackathon": (
         ("implementation", "Описание реализации", "textarea", True),
-        ("repository", "Ссылка на репозиторий", "text", True),
+        ("repository", "Репозиторий", "url", True),
         ("launch", "Инструкция запуска", "textarea", True),
-        ("demo", "Ссылка на демо", "text", False),
+        ("demo", "Демо", "url", False),
         ("project_presentation", "Презентация", "file", False),
     ),
 }
@@ -134,8 +134,12 @@ def create_program(user, data):
         is_competitive=program_format in ("case_championship", "hackathon"),
     )
     program.managers.add(actor)
-    PartnerProgramField.objects.bulk_create(
-        [
+    template = PROJECT_FIELDS.get(program_format)
+    if template:
+        program.project_sections = dict.fromkeys(("partners", "achievements", "vacancies"), False)
+        program.save(update_fields=["project_sections"])
+        fields = (("project_description", "Описание проекта", "textarea", False), *template)
+        PartnerProgramField.objects.bulk_create(
             PartnerProgramField(
                 partner_program=program,
                 name=key,
@@ -143,9 +147,8 @@ def create_program(user, data):
                 field_type=kind,
                 is_required=required,
             )
-            for key, label, kind, required in PROJECT_FIELDS.get(program_format, ())
-        ]
-    )
+            for key, label, kind, required in fields
+        )
     return program, True
 
 
@@ -220,7 +223,9 @@ def save_cases(pk, user, data):
     try:
         if options:
             field = field or PartnerProgramField(
-                partner_program=program, name=PROGRAM_CASE_FIELD_NAME, label="Кейс"
+                partner_program=program,
+                name=PROGRAM_CASE_FIELD_NAME,
+                label="Задача или трек" if program.program_format == "hackathon" else "Кейс",
             )
             field.field_type = "select"
             field.is_required = field.show_filter = True
@@ -263,7 +268,11 @@ def readiness_data(program):
     field = get_program_case_field(program)
     cases = field.get_options_list() if field else []
     case_ready = bool(
-        cases and field.field_type == "select" and field.is_required and field.show_filter
+        cases
+        and field.field_type == "select"
+        and field.is_required
+        and field.is_visible
+        and field.show_filter
     )
     page_ready = (
         program.name.strip() and unescape(strip_tags(program.description or "")).strip()

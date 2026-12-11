@@ -170,7 +170,9 @@ class ProgramProjectDetailAccessTests(TestCase):
         expected = PartnerProgramProjectSerializer(self.link_a).data
         self.assertEqual(expected["name"], self.program_a.name)
         self.assertEqual(self.detail(self.manager_a)["partner_program"], expected)
-        self.assertEqual(self.detail(self.project.leader)["partner_program"], expected)
+        self.assertEqual(
+            self.detail(self.project.leader)["partner_program"], {**expected, "program_link_count": 1}
+        )
 
     def test_program_name_is_current_after_rename(self):
         self.program_a.name = "Обновлённое название программы"
@@ -195,7 +197,9 @@ class ProgramProjectDetailAccessTests(TestCase):
         ):
             with self.subTest(user=user.pk):
                 data = self.detail(user)["partner_program"]
-                self.assertEqual(data, PartnerProgramProjectSerializer(link).data)
+                expected = PartnerProgramProjectSerializer(link).data
+                expected.pop("sections")
+                self.assertEqual(data, expected)
                 self.assertEqual(data["program_id"], link.partner_program_id)
                 self.assertEqual(data["name"], link.partner_program.name)
 
@@ -205,10 +209,9 @@ class ProgramProjectDetailAccessTests(TestCase):
         self.project.save(update_fields=["draft", "is_public"])
         for user in (self.manager_b, self.expert_b):
             with self.subTest(user=user.pk):
-                self.assertEqual(
-                    self.detail(user)["partner_program"],
-                    PartnerProgramProjectSerializer(link_b).data,
-                )
+                expected = PartnerProgramProjectSerializer(link_b).data
+                expected.pop("sections")
+                self.assertEqual(self.detail(user)["partner_program"], expected)
 
     def test_minimum_eligible_link_not_first_global_or_program_id(self):
         link_b = self.add_second_link()
@@ -242,10 +245,26 @@ class ProgramProjectDetailAccessTests(TestCase):
         ):
             self.program_b.managers.add(user)
             with self.subTest(user=user.pk):
-                self.assertEqual(
-                    self.detail(user)["partner_program"],
-                    PartnerProgramProjectSerializer(self.link_a).data,
-                )
+                expected = PartnerProgramProjectSerializer(self.link_a).data
+                expected.pop("sections")
+                self.assertEqual(self.detail(user)["partner_program"], {**expected, "program_link_count": 2})
+
+    def test_explicit_context_has_only_the_authorized_link_and_its_sections(self):
+        link_b = self.add_second_link()
+        self.program_b.project_sections = {"partners": False}
+        self.program_b.save(update_fields=["project_sections"])
+        for user in (self.manager_b, self.expert_b, self.project.leader, self.collaborator):
+            self.client.force_authenticate(user)
+            response = self.client.get(self.url, {"program_link_id": link_b.pk})
+            self.assertEqual(response.status_code, 200, response.data)
+            program = response.data["partner_program"]
+            self.assertEqual(program["program_link_id"], link_b.pk)
+            self.assertEqual(program["program_field_values"], [{"field_name": "answer_b", "value": "Private answer B"}])
+            self.assertFalse(program["sections"]["partners"])
+
+        self.client.force_authenticate(self.manager_a)
+        self.assertEqual(self.client.get(self.url, {"program_link_id": link_b.pk}).status_code, 404)
+        self.assertEqual(self.client.get(self.url, {"program_link_id": "invalid"}).status_code, 404)
 
     def test_existing_public_field_exposure_is_preserved(self):
         self.project.draft, self.project.is_public = False, True

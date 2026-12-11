@@ -55,6 +55,7 @@ from partner_programs.services import (
     register_user_to_program,
     require_can_apply_project_to_program,
 )
+from partner_programs.project_form_policy import project_sections, visible_project_fields
 from partner_programs.serializers import PartnerProgramFieldValueUpdateSerializer
 from partner_programs.services.project_fields import (
     program_link_fields,
@@ -241,12 +242,13 @@ class PartnerProgramProjectApplyView(GenericAPIView):
         program = self.get_object()
         require_can_apply_project_to_program(program=program, user=request.user)
 
-        fields_qs = program.fields.all()
+        fields_qs = visible_project_fields(program)
         return Response(
             {
                 "program_id": program.id,
                 "can_submit": program.is_project_submission_open(),
                 "submission_deadline": program.get_project_submission_deadline(),
+                "sections": project_sections(program),
                 "program_fields": PartnerProgramFieldSerializer(
                     fields_qs, many=True
                 ).data,

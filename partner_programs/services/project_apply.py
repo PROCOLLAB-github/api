@@ -12,6 +12,7 @@ from partner_programs.models import (
     PartnerProgramProject,
     PartnerProgramUserProfile,
 )
+from partner_programs.project_form_policy import visible_project_fields
 from partner_programs.services.case_fields import (
     get_program_case_field,
     validate_case_value,
@@ -74,7 +75,7 @@ def _validate_required_program_fields(
 ) -> None:
     """Only reserved case is deferred to submission; generic required fields remain."""
     required_fields = list(
-        program.fields.filter(is_required=True)
+        visible_project_fields(program).filter(is_required=True)
         .exclude(name=PROGRAM_CASE_FIELD_NAME)
         .values("id", "label")
     )
