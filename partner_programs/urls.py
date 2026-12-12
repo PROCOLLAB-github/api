@@ -45,6 +45,8 @@ from partner_programs.organizer_views import (
 )
 from partner_programs.program_guide_views import ManagementHelpStateView
 from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
+from partner_programs.project_evaluation_detail_views import ProgramProjectEvaluationDetailView
+from partner_programs.project_team_views import ProgramProjectTeamView
 from partner_programs.project_case_views import (
     ProgramProjectCaseApplyView,
     ProgramProjectCasePreviewView,
@@ -133,6 +135,9 @@ from partner_programs.widget_views import ProgramRoleWidgetAPIView
 from partner_programs.attention_views import AttentionActionView
 from partner_programs.report_views import ProgramReportView
 from project_rates.workspace_views import (
+    AllocationApplyView,
+    AllocationView,
+    EvaluatorsView,
     ExpertsView,
     InvitationActionView,
     ProjectExpertsView,
@@ -207,6 +212,16 @@ urlpatterns = [
         "<int:pk>/management/projects/<int:link_id>/submit/apply/",
         ProgramProjectSubmissionApplyView.as_view(),
         name="management-project-submit-apply",
+    ),
+    path(
+        "<int:pk>/management/projects/<int:link_id>/team/",
+        ProgramProjectTeamView.as_view(),
+        name="management-project-team",
+    ),
+    path(
+        "<int:pk>/management/projects/<int:link_id>/evaluation/",
+        ProgramProjectEvaluationDetailView.as_view(),
+        name="management-project-evaluation",
     ),
     path(
         "<int:pk>/management/projects/<int:link_id>/case/",
@@ -327,6 +342,21 @@ urlpatterns = [
         "<int:pk>/management/project-experts/",
         ProjectExpertsView.as_view(),
         name="management-project-experts",
+    ),
+    path(
+        "<int:pk>/management/expert-allocation/",
+        AllocationView.as_view(),
+        name="management-expert-allocation",
+    ),
+    path(
+        "<int:pk>/management/expert-allocation/apply/",
+        AllocationApplyView.as_view(),
+        name="management-expert-allocation-apply",
+    ),
+    path(
+        "<int:pk>/management/evaluators/",
+        EvaluatorsView.as_view(),
+        name="management-evaluators",
     ),
     path(
         "<int:pk>/management/results/",

@@ -8,11 +8,14 @@ from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.tests.helpers import (
     create_partner_program,
     create_program_field,
+    create_program_member,
     create_program_project,
     create_project,
     create_user,
 )
 from partner_programs.tests.test_case_fields import create_case_field
+from project_rates.models import Criteria, ProjectScore
+from projects.models import Collaborator
 
 
 class ProgramProjectsAdminTests(TestCase):
@@ -88,6 +91,77 @@ class ProgramProjectsAdminTests(TestCase):
         self.assertEqual(response.context["list_url"], self.list_url() + "?submission=submitted&page=2")
         self.assertEqual(self.client.get(self.detail_url(self.other_link)).status_code, 404)
         self.assertEqual(self.client.post(self.detail_url()).status_code, 405)
+
+    def test_project_team_is_scoped_and_matches_admin(self):
+        teammate = create_user(
+            email="member@example.test", first_name="Мария", password=None, is_active=True
+        )
+        create_program_member(self.program, user=teammate)
+        create_program_member(self.other_program, user=teammate)
+        Collaborator.objects.create(project=self.project, user=teammate, role="Дизайнер")
+        api = APIClient()
+        api.force_authenticate(self.manager)
+        base = f"/programs/{self.program.pk}/management/projects"
+        result = api.get(f"{base}/{self.link.pk}/team/")
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("no-store", result["Cache-Control"])
+        team = result.json()
+        self.assertEqual(team["program_link_id"], self.link.pk)
+        self.assertEqual(team["project_id"], self.project.pk)
+        self.assertEqual([member["id"] for member in team["members"]], [self.manager.pk, teammate.pk])
+        self.assertEqual(team["members"][0]["role"], "Руководитель")
+        self.assertEqual(team["members"][1]["role"], "Дизайнер")
+        self.assertEqual(team["members"][1]["email"], "member@example.test")
+        admin_page = self.client.get(self.detail_url())
+        self.assertContains(admin_page, "Команда проекта")
+        self.assertEqual(admin_page.context["team"], team)
+        self.assertEqual(api.get(f"{base}/{self.other_link.pk}/team/").status_code, 404)
+        self.assertEqual(api.post(f"{base}/{self.link.pk}/team/").status_code, 405)
+        api.force_authenticate(teammate)
+        self.assertEqual(api.get(f"{base}/{self.link.pk}/team/").status_code, 403)
+
+    def test_project_evaluation_reads_only_scores_in_the_requested_program(self):
+        scorer = create_user(password=None, is_active=True)
+        criterion = Criteria.objects.create(
+            name="Баллы программы", type="int", partner_program=self.program, max_value=10
+        )
+        foreign_criterion = Criteria.objects.create(
+            name="Чужой критерий", type="str", partner_program=self.other_program
+        )
+        ProjectScore.objects.create(project=self.project, criteria=criterion, user=scorer, value="7")
+        ProjectScore.objects.create(
+            project=self.project, criteria=foreign_criterion, user=scorer, value="Чужая оценка"
+        )
+        api = APIClient()
+        api.force_authenticate(self.manager)
+        base = f"/programs/{self.program.pk}/management/projects"
+        url = f"{base}/{self.link.pk}/evaluation/"
+        response = api.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        detail = response.json()
+        self.assertEqual(detail["program_id"], self.program.pk)
+        self.assertEqual(detail["program_link_id"], self.link.pk)
+        self.assertEqual(detail["project_id"], self.project.pk)
+        local_criteria = list(
+            Criteria.objects.filter(partner_program=self.program)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        self.assertEqual([item["id"] for item in detail["criteria"]], local_criteria)
+        self.assertEqual(
+            [value for value in detail["result"]["experts"][0]["values"] if value["value"] is not None],
+            [{"criterion_id": criterion.pk, "value": "7"}],
+        )
+        self.assertIsNone(detail["result"]["place"])
+        admin_page = self.client.get(self.detail_url())
+        self.assertContains(admin_page, "Детали оценки")
+        self.assertEqual(admin_page.context["evaluation"], detail)
+        self.assertNotContains(admin_page, "Чужая оценка")
+        self.assertEqual(api.get(f"{base}/{self.other_link.pk}/evaluation/").status_code, 404)
+        self.assertEqual(api.post(url).status_code, 405)
+        api.force_authenticate(scorer)
+        self.assertEqual(api.get(url).status_code, 403)
 
     def test_scoped_admin_gets_only_their_program_and_permissions_are_required(self):
         staff_member = create_user(password=None, is_staff=True, is_active=True)

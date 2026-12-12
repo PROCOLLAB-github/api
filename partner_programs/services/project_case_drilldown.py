@@ -9,7 +9,7 @@ from .project_analytics import project_evaluation_rows
 from .project_case_analytics import project_case_links
 
 
-def case_project_rows(program, *, field, selection):
+def case_project_rows(program, *, field, selection, include_status=False):
     links = project_case_links(program, field=field)
     if selection["case_scope"] == "selected":
         links = links.filter(case_name=selection["case_name"])
@@ -22,12 +22,14 @@ def case_project_rows(program, *, field, selection):
     if submission != "all":
         links = links.filter(submitted=submission == "submitted")
     evaluation = selection.get("evaluation", "all")
-    if evaluation != "all":
+    if evaluation != "all" or (include_status and program.is_competitive):
         links = project_evaluation_rows(program, links)
-        if evaluation == "evaluated":
-            links = links.filter(status="evaluated")
-        else:
-            links = links.exclude(status="evaluated")
+    if evaluation == "evaluated":
+        links = links.filter(status="evaluated")
+    elif evaluation == "not_evaluated":
+        links = links.exclude(status="evaluated")
+    if include_status and not program.is_competitive:
+        links = links.annotate(status=Value("not_applicable"))
     presentation = selection.get("presentation", "all")
     if presentation == "present":
         links = links.filter(project__presentation_address__regex=r"\S")
@@ -52,6 +54,7 @@ def case_project_rows(program, *, field, selection):
             "datetime_submitted",
             "project__id",
             "project__name",
+            "project__draft",
             "project__presentation_address",
             "project__region",
             "project__leader_id",
@@ -83,4 +86,6 @@ def case_list_metadata(cases, selection):
         "cases_configured": cases["configured"],
         "submission_applicable": cases["submission_applicable"],
         "case_metrics": metrics,
+        "total_count": cases["without_case"]["projects_total"]
+        + sum(item["projects_total"] for item in cases["items"]),
     }

@@ -14,6 +14,7 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from partner_programs.models import PartnerProgram
 from partner_programs.services.evaluation_access import managed_program
 from project_rates import workspace as service
+from project_rates import workspace_allocation
 from project_rates.models import ExpertInvitation
 from users.models import CustomUser
 
@@ -52,6 +53,48 @@ class ProjectExpertsWrite(RevisionWrite):
         child=serializers.IntegerField(min_value=1), max_length=1000
     )
     mode = serializers.ChoiceField(choices=["add", "replace"], default="add")
+
+
+class CasePoolWrite(serializers.Serializer):
+    case_name = serializers.CharField(allow_null=True, max_length=1000)
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+
+
+class AllocationOverrideWrite(serializers.Serializer):
+    project_id = serializers.IntegerField(min_value=1)
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+
+
+class AllocationWrite(serializers.Serializer):
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+    project_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), required=False, max_length=10000
+    )
+    case_pools = CasePoolWrite(many=True, required=False, max_length=1000)
+    revision = serializers.CharField(max_length=64, required=False)
+    seed = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    previous_plan_token = serializers.CharField(max_length=500000, required=False)
+    assignment_overrides = AllocationOverrideWrite(
+        many=True, required=False, max_length=10000
+    )
+
+
+class AllocationApplyWrite(serializers.Serializer):
+    plan_token = serializers.CharField(max_length=500000)
+
+
+class QuotaPreviewWrite(serializers.Serializer):
+    required_evaluators = serializers.IntegerField(min_value=1, max_value=1000)
+
+
+class QuotaWrite(QuotaPreviewWrite, RevisionWrite):
+    pass
 
 
 @translation.override("ru")
@@ -102,6 +145,40 @@ class ProjectExpertsView(PrivateView):
         return Response(
             service.save_project_experts(
                 pk, request.user, validated(ProjectExpertsWrite, request.data)
+            )
+        )
+
+
+class AllocationView(PrivateView):
+    def post(self, request, pk):
+        return Response(
+            workspace_allocation.preview_allocation(
+                pk, request.user, validated(AllocationWrite, request.data)
+            )
+        )
+
+
+class AllocationApplyView(PrivateView):
+    def post(self, request, pk):
+        data = validated(AllocationApplyWrite, request.data)
+        return Response(
+            workspace_allocation.apply_allocation(pk, request.user, data["plan_token"])
+        )
+
+
+class EvaluatorsView(PrivateView):
+    def post(self, request, pk):
+        data = validated(QuotaPreviewWrite, request.data)
+        return Response(
+            workspace_allocation.preview_quota(
+                pk, request.user, data["required_evaluators"]
+            )
+        )
+
+    def put(self, request, pk):
+        return Response(
+            workspace_allocation.save_quota(
+                pk, request.user, validated(QuotaWrite, request.data)
             )
         )
 

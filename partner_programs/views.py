@@ -472,7 +472,8 @@ class PartnerProgramProjectsAPIView(generics.ListAPIView):
 
         program = get_object_or_404(PartnerProgram, pk=self.kwargs["pk"])
         field = get_program_case_field(program)
-        if "evaluation" in request.query_params and not is_evaluation_manager(request.user, program):
+        can_view_evaluation = is_evaluation_manager(request.user, program)
+        if "evaluation" in request.query_params and not can_view_evaluation:
             raise PermissionDenied("У вас нет доступа к проектам этой программы.")
         query = ProjectCaseListQuerySerializer(
             data=request.query_params,
@@ -483,7 +484,9 @@ class PartnerProgramProjectsAPIView(generics.ListAPIView):
         )
         query.is_valid(raise_exception=True)
         selection = query.validated_data
-        rows = case_project_rows(program, field=field, selection=selection)
+        rows = case_project_rows(
+            program, field=field, selection=selection, include_status=can_view_evaluation
+        )
         paginator = ProjectAnalyticsAttentionPagination(selection)
         page = paginator.paginate_queryset(rows, request, view=self)
         response = paginator.get_paginated_response(

@@ -51,6 +51,8 @@
     </table>
   {% else %}<p>Экспертов и приглашений пока нет.</p>{% endif %}
 
+  {% include "partner_programs/admin/program_evaluation_allocation.html" %}
+
   <h2>Назначить экспертов на проект</h2>
   {% if workspace.projects %}
     <form method="get">

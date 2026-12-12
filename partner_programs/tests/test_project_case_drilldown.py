@@ -115,6 +115,8 @@ class ProjectCaseDrilldownTests(TestCase):
         return book, rows[1:], response
 
     def test_selected_projection_and_full_bucket_metrics(self):
+        self.manager.is_active = True
+        self.manager.save(update_fields=["is_active"])
         create_program_member(self.program, user=self.manager)
         member = create_user(password=None)
         create_program_member(self.program, user=member)
@@ -157,6 +159,10 @@ class ProjectCaseDrilldownTests(TestCase):
                 "linked_at",
                 "submitted",
                 "submitted_at",
+                "draft",
+                "evaluation_status",
+                "assignments_total",
+                "assignments_completed",
             },
         )
         self.assertEqual(row["program_project_id"], link.pk)
@@ -178,6 +184,9 @@ class ProjectCaseDrilldownTests(TestCase):
             },
         )
         self.assertEqual(row["team_size"], 3)
+        self.assertTrue(row["draft"])
+        self.assertEqual(row["evaluation_status"], "awaiting_evaluation")
+        self.assertEqual(page["total_count"], 3)
         _, rows, _ = self.workbook(search="Selected")
         self.assertEqual(rows[0][6], 3)
         self.assertTrue(row["submitted"])
