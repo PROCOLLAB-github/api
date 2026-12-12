@@ -11,15 +11,17 @@ from django.utils import timezone
 
 from core.utils import build_xlsx_download_response
 from partner_programs.models import ParticipantExportJob, PartnerProgram
+from partner_programs.serializers.participants import ParticipantFilters
 from partner_programs.services.participants_excel import (
     export_admin_participant_workbook,
     export_participant_workbook,
 )
 from partner_programs.services.program_registrations import (
     can_administer_registrations,
+    filter_participant_rows,
     registration_programs_for,
     registration_queryset,
-    search_registrations,
+    with_participant_region,
 )
 
 
@@ -49,14 +51,18 @@ def get_export_program(user, program_id, source):
     return get_object_or_404(PartnerProgram.objects.only("name", "data_schema"), pk=program_id)
 
 
-def participant_export_rows(program_id, search="", *, source=CABINET_SOURCE):
-    rows = registration_queryset().filter(partner_program_id=program_id).select_related("partner_program").only(
+def participant_export_rows(program_id, search="", *, source=CABINET_SOURCE, filters=None):
+    rows = with_participant_region(
+        registration_queryset().filter(partner_program_id=program_id)
+    ).select_related("partner_program").only(
         "id", "user_id", "partner_program_id", "datetime_created", "partner_program__data_schema",
         "partner_program_data", "registration_schema", "user__first_name", "user__last_name", "user__patronymic",
         "user__email", "user__birthday", "user__city", "user__region", "user__last_activity",
     )
-    rows = search_registrations(rows, search)
-    return rows.order_by("pk") if source == ADMIN_SOURCE else rows.order_by("-datetime_created", "-pk")
+    query = {"search": search, **(filters or {})}
+    if source == ADMIN_SOURCE:
+        return filter_participant_rows(rows, query, default_order=("pk",))
+    return filter_participant_rows(rows, query)
 
 
 def dispatch_export(job_id):
@@ -78,17 +84,25 @@ def _job_scope(program, user, source):
 
 
 @transaction.atomic
-def create_export_job(program, user, *, source, search):
+def create_export_job(program, user, *, source, query):
+    search = query["search"]
+    # Only persist filters that affect row selection or order. Pagination never affects Excel.
+    filters = ParticipantFilters(instance=query).data
+    filters = {key: value for key, value in filters.items() if value}
+    for key in ("region_scope", "activity"):
+        if filters.get(key) == "all":
+            del filters[key]
     # Keep creation idempotent for repeated clicks, including in separate tabs.
     PartnerProgram.objects.select_for_update().only("id").get(pk=program.pk)
     now = timezone.now()
     active = _job_scope(program, user, source).filter(status=QUEUED, expires_at__gt=now).first()
     if active:
-        if active.search != search:
+        if active.search != search or active.filters != filters:
             raise ParticipantExportBusy(ParticipantExportBusy.message)
         return active
     job = ParticipantExportJob.objects.create(
-        program=program, requested_by=user, source=source, search=search, expires_at=now + JOB_LIFETIME,
+        program=program, requested_by=user, source=source, search=search, filters=filters,
+        expires_at=now + JOB_LIFETIME,
     )
     transaction.on_commit(lambda: dispatch_export(job.pk))
     return job
@@ -127,7 +141,11 @@ def export_download_response(job):
 
 def _render(job):
     program = get_export_program(job.requested_by, job.program_id, job.source)
-    rows = participant_export_rows(program.pk, job.search, source=job.source)
+    filters = ParticipantFilters(data=job.filters)
+    filters.is_valid(raise_exception=True)
+    rows = participant_export_rows(
+        program.pk, job.search, source=job.source, filters=filters.validated_data,
+    )
     if job.source == ADMIN_SOURCE:
         filename = f"{program.name} {timezone.now().strftime('%d-%m-%Y %H:%M:%S')}"
         return export_admin_participant_workbook(program, rows), filename

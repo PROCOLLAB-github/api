@@ -1,9 +1,11 @@
 """Read existing program registrations and their stored questionnaire answers."""
 
 import json
+from datetime import datetime, time
+from zoneinfo import ZoneInfo
 
-from django.db.models import Q, Value
-from django.db.models.functions import Concat
+from django.db.models import F, Q, Value
+from django.db.models.functions import Coalesce, Concat, NullIf, Trim
 
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
 
@@ -51,6 +53,60 @@ def search_registrations(registrations, search):
         | Q(participant_reversed_name__icontains=search)
         | Q(user__email__icontains=search)
     )
+
+
+def with_participant_region(registrations):
+    return registrations.annotate(
+        participant_region=Coalesce(
+            NullIf(Trim("registration_region"), Value("")),
+            NullIf(Trim("user__city"), Value("")),
+            NullIf(Trim("user__region"), Value("")),
+            Value(""),
+        )
+    )
+
+
+def participant_region_options(registrations):
+    return list(
+        registrations.exclude(participant_region="")
+        .order_by("participant_region")
+        .values_list("participant_region", flat=True)
+        .distinct()
+    )
+
+
+def filter_participant_rows(registrations, query, *, default_order=("-datetime_created", "-pk")):
+    registrations = search_registrations(registrations, query.get("search", ""))
+    region_scope = query.get("region_scope")
+    if region_scope == "selected":
+        registrations = registrations.filter(participant_region=query["region"])
+    elif region_scope == "without_region":
+        registrations = registrations.filter(participant_region="")
+
+    activity = query.get("activity")
+    if activity == "active":
+        registrations = registrations.filter(user__last_activity__isnull=False)
+    elif activity in ("inactive", "never"):
+        registrations = registrations.filter(user__last_activity__isnull=True)
+    elif activity == "period":
+        zone = ZoneInfo("Europe/Moscow")
+        if start := query.get("activity_from"):
+            registrations = registrations.filter(
+                user__last_activity__gte=datetime.combine(start, time.min, zone)
+            )
+        if end := query.get("activity_to"):
+            registrations = registrations.filter(
+                user__last_activity__lte=datetime.combine(end, time.max, zone)
+            )
+
+    order = query.get("order")
+    if order == "activity_asc":
+        return registrations.order_by(F("user__last_activity").asc(nulls_first=True), "pk")
+    if order == "activity_desc":
+        return registrations.order_by(F("user__last_activity").desc(nulls_last=True), "pk")
+    if order == "registration":
+        return registrations.order_by("datetime_created", "pk")
+    return registrations.order_by(*default_order)
 
 
 def registration_participant_name(registration):

@@ -1343,6 +1343,7 @@ class ParticipantExportJob(models.Model):
     requested_by = models.ForeignKey(User, on_delete=models.CASCADE, related_name="+")
     source = models.CharField(max_length=8, choices=Source.choices)
     search = models.CharField(max_length=250, blank=True)
+    filters = models.JSONField(default=dict, blank=True)
     status = models.CharField(max_length=8, choices=Status.choices, default=Status.QUEUED)
     detail = models.CharField(max_length=255, blank=True)
     filename = models.TextField(blank=True)
