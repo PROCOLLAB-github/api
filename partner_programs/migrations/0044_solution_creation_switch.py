@@ -2,6 +2,8 @@
 
 from django.db import migrations, models
 
+from core.migration_operations import PostgreSQLRunSQL
+
 
 class Migration(migrations.Migration):
 
@@ -10,6 +12,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        PostgreSQLRunSQL("SET LOCAL lock_timeout = '5s';", migrations.RunSQL.noop),
         migrations.AddField(
             model_name="partnerprogram",
             name="solution_creation_enabled",
@@ -18,5 +21,9 @@ class Migration(migrations.Migration):
                 editable=False,
                 verbose_name="Создание новых решений включено",
             ),
+        ),
+        PostgreSQLRunSQL(
+            "ALTER TABLE partner_programs_partnerprogram ALTER COLUMN solution_creation_enabled SET DEFAULT FALSE;",
+            "ALTER TABLE partner_programs_partnerprogram ALTER COLUMN solution_creation_enabled DROP DEFAULT;",
         ),
     ]
