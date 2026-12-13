@@ -10,6 +10,24 @@ from .validators import ProjectScoreValidator
 User = get_user_model()
 
 
+class CriteriaQuerySet(models.QuerySet):
+    @transaction.atomic
+    def delete(self):
+        from .criteria_policy import locked
+
+        programs = (
+            PartnerProgram.objects.select_for_update()
+            .filter(
+                pk__in=self.values("partner_program_id"),
+                solution_storage_mode="solution",
+            )
+            .order_by("pk")
+        )
+        if any(locked(program) for program in programs):
+            raise ValidationError("После первой оценки критерии нельзя удалять.")
+        return super().delete()
+
+
 class Criteria(models.Model):
     """
     Criteria model
@@ -45,6 +63,47 @@ class Criteria(models.Model):
         on_delete=models.CASCADE,
         related_name="criterias",
     )
+
+    objects = CriteriaQuerySet.as_manager()
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        from .criteria_policy import locked
+
+        previous = type(self).objects.filter(pk=self.pk).first() if self.pk else None
+        program_ids = {self.partner_program_id}
+        if previous:
+            program_ids.add(previous.partner_program_id)
+
+        definition = ("name", "description", "type", "min_value", "max_value", "partner_program_id")
+        changed = previous is None or any(
+            getattr(previous, field) != getattr(self, field) for field in definition
+        )
+        # All criteria editors share the same lock as the first Solution score.
+        programs = (
+            PartnerProgram.objects.select_for_update()
+            .filter(pk__in=program_ids, solution_storage_mode="solution")
+            .order_by("pk")
+        )
+        if changed and any(locked(program) for program in programs):
+            raise ValidationError("После первой оценки критерии нельзя менять.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, using=None, keep_parents=False):
+        if self.pk is None:
+            return super().delete(using=using, keep_parents=keep_parents)
+        from .criteria_policy import locked
+
+        with transaction.atomic(using=using):
+            program = (
+                PartnerProgram.objects.using(using)
+                .select_for_update()
+                .filter(pk=self.partner_program_id, solution_storage_mode="solution")
+                .first()
+            )
+            if program and locked(program):
+                raise ValidationError("После первой оценки критерии нельзя удалять.")
+            return super().delete(using=using, keep_parents=keep_parents)
 
     def __str__(self):
         return f"Criteria<{self.id}> - {self.name} {self.partner_program.name}"

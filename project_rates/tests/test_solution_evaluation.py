@@ -361,9 +361,10 @@ class SolutionEvaluationTests(EvaluationFixture, TestCase):
     def test_roles_scope_unassigned_hidden_and_team_own_managed_forbidden(self):
         self.assertEqual(call(self.second, "get", self.evaluation_url).status_code, 404)
         self.assertEqual(self.rate(self.second).status_code, 404)
-        self.assert_error(
-            call(self.manager, "get", self.evaluation_url), "not_program_expert", 403
-        )
+        organizer_read = call(self.manager, "get", self.evaluation_url)
+        self.assertEqual(organizer_read.status_code, 200)
+        self.assertFalse(organizer_read.data["can_rate"])
+        self.assert_error(self.rate(self.manager), "not_assigned", 403)
         self.assertEqual(
             call(create_rate_expert(), "get", self.evaluation_url).status_code, 404
         )

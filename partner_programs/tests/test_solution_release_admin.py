@@ -22,7 +22,8 @@ class SolutionReleaseAdminTests(SubmissionFixture, TestCase):
         self.assertContains(self.client.get(self.action("form")), "Форма решения")
         self.assertContains(self.client.get(self.action("results")), "Результаты решений")
         legacy = create_partner_program()
-        self.assertEqual(self.client.get(reverse("admin:program_solution_management", args=(legacy.pk,))).status_code, 404)
+        legacy_url = reverse("admin:program_solution_management", args=(legacy.pk,))
+        self.assertEqual(self.client.get(legacy_url).status_code, 404)
 
     def test_state_transition_requires_preview_and_rejects_replay(self):
         path = self.action("submit")
@@ -38,7 +39,8 @@ class SolutionReleaseAdminTests(SubmissionFixture, TestCase):
         saved = ProgramSolution.objects.get(pk=self.solution.pk)
         self.assertEqual(saved.status, "submitted")
         self.assertTrue(saved.submission_snapshot["answers"])
-        self.assertEqual(self.client.post(path, {"ids": [saved.pk], "stage": "apply", "preview_token": token}).status_code, 200)
+        replay = self.client.post(path, {"ids": [saved.pk], "stage": "apply", "preview_token": token})
+        self.assertEqual(replay.status_code, 200)
         saved.refresh_from_db()
         self.assertEqual(saved.status, "submitted")
 

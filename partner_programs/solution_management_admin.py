@@ -29,7 +29,7 @@ from partner_programs.solution_errors import MAX_ID, SolutionError
 from partner_programs.solution_expert_admin import EXPERT_ACTIONS, evaluation_command
 from partner_programs.solution_form_api import FormWriteSerializer
 from partner_programs.solution_models import ProgramSolution
-from partner_programs.solution_schema import FIELD_TYPES, PURPOSES, TEMPLATES, VALIDATION_DEFAULTS
+from partner_programs.solution_schema import FIELD_TYPES, PURPOSES, VALIDATION_DEFAULTS
 from partner_programs.services.results_excel import export_solution_results
 from project_rates.solution_evaluation_api import ResultsQuery
 from project_rates.solution_results import results_data
@@ -61,7 +61,8 @@ TYPE_CHOICES = {
 }
 PURPOSE_CHOICES = {
     "case": "Кейс", "description": "Описание", "presentation": "Презентация",
-    "repository": "Репозиторий", "demo": "Демонстрация", "video": "Видео", "run_instructions": "Инструкция по запуску", "other": "Другое",
+    "repository": "Репозиторий", "demo": "Демонстрация", "video": "Видео",
+    "run_instructions": "Инструкция по запуску", "other": "Другое",
 }
 
 
@@ -305,7 +306,10 @@ def solution_management_page(request, program_id, action=None, *, admin_site):
             except SolutionError as exc:
                 error = exc.payload["detail"]
     preview_token = preliminary["preview_token"] if preliminary else None
-    preview_counts = [(label, preliminary[key]) for key, label in COUNTERS.items() if preliminary and key in preliminary]
+    preview_counts = [
+        (label, preliminary[key]) for key, label in COUNTERS.items()
+        if preliminary and key in preliminary
+    ]
     return admin_template(
         request, admin_site, program, title=title, form=form, error=error,
         preview=preliminary, preview_counts=preview_counts, preview_token=preview_token,

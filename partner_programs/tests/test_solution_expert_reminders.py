@@ -20,7 +20,7 @@ from partner_programs.services.attention_actions import (
     deliver_reminder,
     preview_reminder,
 )
-from partner_programs.services.solution_attention import SOLUTION_AWAITING
+from partner_programs.solution_constants import SOLUTION_AWAITING
 from partner_programs.solution_errors import MAX_ID
 from partner_programs.solution_models import ProgramSolution
 from partner_programs.tests.helpers import (
@@ -427,20 +427,17 @@ class SolutionExpertRemindersTests(ReminderFixture, TestCase):
 
     def test_platform_notice_is_owned_by_the_actual_assigned_expert(self):
         self.confirm(self.preview())
-        notice = ProgramAttentionReminder.objects.get()
-        feed = call(self.expert, "get", "/core/notifications/")
+        from notifications.models import Notification
+
+        feed = call(self.expert, "get", "/notifications/")
         self.assertEqual(feed.status_code, 200)
-        self.assertEqual(
-            len(
-                [
-                    row
-                    for row in feed.data["results"]
-                    if row["kind"] == "program_attention"
-                ]
-            ),
-            1,
-        )
-        read_url = f"/core/notifications/program_attention:{notice.pk}/read/"
+        notices = [
+            row
+            for row in feed.data["results"]
+            if row["type"] == Notification.Type.PROGRAM_ATTENTION_REMINDER
+        ]
+        self.assertEqual(len(notices), 1)
+        read_url = f"/notifications/{notices[0]['id']}/read/"
         self.assertEqual(call(self.manager, "post", read_url, {}).status_code, 404)
         self.assertEqual(call(self.expert, "post", read_url, {}).status_code, 200)
 

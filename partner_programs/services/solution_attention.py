@@ -7,7 +7,6 @@ from rest_framework.exceptions import ValidationError
 
 from partner_programs.serializers.attention_actions import MAX_SELECTION
 from partner_programs.services.solution_analytics import SolutionAnalyticsContext
-from partner_programs.solution_constants import SOLUTION_AWAITING as SOLUTION_AWAITING
 from partner_programs.solution_models import ProgramSolution
 from project_rates.program_experts import program_experts
 from project_rates.solution_models import SolutionExpertAssignment

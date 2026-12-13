@@ -13,7 +13,7 @@ from partner_programs.services.attention_actions import (
     confirm_reminder,
     preview_reminder,
 )
-from partner_programs.services.solution_attention import SOLUTION_AWAITING
+from partner_programs.solution_constants import SOLUTION_AWAITING
 from partner_programs.solution_analytics_api import SolutionAnalyticsAPIView
 from partner_programs.solution_api import StrictSerializer
 from partner_programs.solution_errors import MAX_ID, SolutionError

@@ -17,6 +17,7 @@ def create_user(**overrides):
         )
     return user
 
+
 def create_program_project(program, *, project=None, submitted=False):
     """Build readable historical legacy links that predate Solution mode."""
     link = PartnerProgramProject(
