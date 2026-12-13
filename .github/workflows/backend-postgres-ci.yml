@@ -63,9 +63,11 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
+        id: install-dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
+          apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_sources[@]}" update
+          sudo apt-get "${apt_sources[@]}" install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
           python -m pip install "poetry==1.2.2"
           poetry config virtualenvs.create true
           poetry install --no-interaction --no-ansi --no-root
@@ -142,7 +144,7 @@ jobs:
         run: poetry run python manage.py test --verbosity 2 --keepdb
 
       - name: Remove retained PostgreSQL test database
-        if: always()
+        if: always() && steps.install-dependencies.outcome == 'success'
         run: |
           poetry run python - <<'PY'
           import os
