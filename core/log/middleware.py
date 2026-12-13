@@ -47,6 +47,8 @@ class CustomLoguruMiddleware:
     def __init__(self, get_response):
         self.get_response = get_response
         logging.basicConfig(handlers=[InterceptHandler()], level=0, force=True)
+        if not getattr(settings, "LOGURU_FILE_LOGGING", True):
+            return
 
         if settings.DEBUG:
             _add_logger_handler(f"{settings.BASE_DIR}/log/debug.log", "DEBUG")

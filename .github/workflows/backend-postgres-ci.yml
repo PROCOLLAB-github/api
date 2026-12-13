@@ -139,7 +139,7 @@ jobs:
             --verbosity 2
 
       - name: Run full backend test suite
-        run: poetry run python manage.py test --verbosity 1 --keepdb
+        run: poetry run python manage.py test --verbosity 2 --keepdb
 
       - name: Remove retained PostgreSQL test database
         if: always()
