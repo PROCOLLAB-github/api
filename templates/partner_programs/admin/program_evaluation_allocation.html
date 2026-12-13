@@ -1,0 +1,171 @@
+<h2>Квота на проект</h2>
+<form method="post">
+  {% csrf_token %}
+  <p>
+    <label for="required-evaluators">Экспертов на проект</label>
+    <input id="required-evaluators" type="number" name="required_evaluators"
+      min="1" max="1000" required
+      value="{{ quota_preview.required_evaluators|default:workspace.required_evaluators }}">
+  </p>
+  <button class="button" type="submit" name="action" value="preview-quota">Проверить изменение квоты</button>
+</form>
+{% if quota_preview %}
+  <p>Оценивание завершено у {{ quota_preview.ready_before }} из {{ quota_preview.submitted_projects }} проектов.
+    При новой квоте будет завершено у {{ quota_preview.ready_after }}.</p>
+  <p>Недостающие назначения — {{ quota_preview.missing_assignments }}.
+    Назначения сверх новой квоты — {{ quota_preview.surplus_assignments }}. Сохранённые назначения и оценки останутся.</p>
+  {% if quota_preview.max_project_rates_after %}
+    <p>Верхний предел оценок на проект увеличится до {{ quota_preview.max_project_rates_after }}.</p>
+  {% endif %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="required_evaluators" value="{{ quota_preview.required_evaluators }}">
+    <input type="hidden" name="revision" value="{{ quota_preview.revision }}">
+    <button class="button default" type="submit" name="action" value="save-quota">Сохранить квоту</button>
+  </form>
+{% endif %}
+
+<h2>Автоматическое распределение</h2>
+{% if workspace.projects and allocation_experts %}
+  <form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="revision" value="{{ workspace.revision }}">
+    <fieldset>
+      <legend>Эксперты для распределения</legend>
+      {% for expert in allocation_experts %}
+        <label>
+          <input type="checkbox" name="expert_id" value="{{ expert.id }}"{% if not allocation_preview or expert.id in allocation_preview.expert_ids %} checked{% endif %}>
+          {{ expert.name|default:expert.email }}
+        </label>
+      {% endfor %}
+    </fieldset>
+    <p>
+      <label for="allocation-projects">Проекты для распределения</label>
+      <select id="allocation-projects" name="allocation_project_id" multiple aria-describedby="allocation-projects-help">
+        {% for project in workspace.projects %}
+          <option value="{{ project.id }}"{% if project.id in allocation_preview.project_ids %} selected{% endif %}>
+            {{ project.name|default:"Проект без названия" }}{% if project.case_name %} · {{ project.case_name }}{% endif %}
+          </option>
+        {% endfor %}
+      </select>
+    </p>
+    <p id="allocation-projects-help">Пустой выбор включает все доступные проекты.</p>
+    <button class="button" type="submit" name="action" value="preview-allocation">Рассчитать распределение</button>
+  </form>
+  <details>
+    <summary>Настроить экспертов по кейсам</summary>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ workspace.revision }}">
+      {% for id in allocation_preview.project_ids %}
+        <input type="hidden" name="allocation_project_id" value="{{ id }}">
+      {% endfor %}
+      {% for pool in allocation_pools %}
+        <fieldset>
+          <legend>{{ pool.case_name|default:"Без кейса" }}</legend>
+          <input type="hidden" name="pool_case" value="{% if pool.case_name is None %}without_case{% else %}case:{{ pool.case_name }}{% endif %}">
+          {% for expert in pool.experts %}
+            <label>
+              <input type="checkbox" name="pool_members_{{ forloop.parentloop.counter0 }}"
+                value="{{ expert.id }}"{% if expert.checked %} checked{% endif %}>
+              {{ expert.name|default:expert.email }}
+            </label>
+          {% empty %}
+            <p>Для этого кейса нет экспертов.</p>
+          {% endfor %}
+        </fieldset>
+      {% endfor %}
+      <button class="button" type="submit" name="action" value="preview-allocation">Проверить назначения по кейсам</button>
+    </form>
+  </details>
+{% else %}
+  <p>Для распределения нужны доступные для оценки проекты и подключённые эксперты.</p>
+{% endif %}
+
+{% if allocation_preview %}
+  <h3>Предпросмотр распределения</h3>
+  {% if allocation_preview.assignments %}
+    <table>
+      <thead><tr><th>Проект</th><th>Кейс</th><th>Эксперт</th></tr></thead>
+      <tbody>
+        {% for item in allocation_preview.assignments %}
+          <tr><th scope="row">{{ item.project_name }}</th><td>{{ item.case_name|default:"Без кейса" }}</td><td>{{ item.expert_name }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p>В этом варианте нет новых назначений.</p>
+  {% endif %}
+  {% for project in allocation_projects %}
+    {% if project.candidates %}
+      <details>
+        <summary>Изменить экспертов проекта «{{ project.name }}»</summary>
+        <form method="post">
+          {% csrf_token %}
+          {% include "partner_programs/admin/program_evaluation_allocation_payload.html" %}
+          {% for override in allocation_preview.assignment_overrides %}
+            {% if override.project_id != project.id %}
+              <input type="hidden" name="override_project_id" value="{{ override.project_id }}">
+              {% for id in override.expert_ids %}
+                <input type="hidden" name="override_members_{{ override.project_id }}" value="{{ id }}">
+              {% endfor %}
+            {% endif %}
+          {% endfor %}
+          <input type="hidden" name="override_project_id" value="{{ project.id }}">
+          <fieldset>
+            <legend>Эксперты проекта</legend>
+            {% for expert in project.experts %}
+              <p>{{ expert.name|default:expert.email }} · Уже назначен{% if expert.completed %}, оценка сохранена{% endif %}</p>
+            {% endfor %}
+            {% for expert in project.candidates %}
+              <label>
+                <input type="checkbox" name="override_members_{{ project.id }}"
+                  value="{{ expert.id }}"{% if expert.checked %} checked{% endif %}>
+                {{ expert.name|default:expert.email }}
+              </label>
+            {% endfor %}
+          </fieldset>
+          <button class="button" type="submit" name="action" value="preview-allocation">Проверить новый состав</button>
+        </form>
+      </details>
+    {% endif %}
+  {% endfor %}
+  {% if allocation_preview.shortages %}
+    <h4>Не хватает экспертов</h4>
+    <ul>
+      {% for item in allocation_preview.shortages %}
+        <li>{{ item.project_name }} · не хватает {{ item.missing }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% if allocation_preview.unavailable_projects %}
+    <h4>Черновики проектов</h4>
+    <ul>
+      {% for item in allocation_preview.unavailable_projects %}<li>{{ item.project_name }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+  <h4>Нагрузка экспертов</h4>
+  <table>
+    <thead><tr><th>Эксперт</th><th>Ожидали оценки до распределения</th><th>Будут ожидать оценки</th></tr></thead>
+    <tbody>
+      {% for item in allocation_preview.load %}
+        <tr><th scope="row">{{ item.name }}</th><td>{{ item.before }}</td><td>{{ item.after }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if allocation_preview.can_reroll %}
+    <form method="post">
+      {% csrf_token %}
+      {% include "partner_programs/admin/program_evaluation_allocation_payload.html" %}
+      <input type="hidden" name="previous_plan_token" value="{{ allocation_preview.plan_token }}">
+      <button class="button" type="submit" name="action" value="preview-allocation">Другой вариант</button>
+    </form>
+  {% endif %}
+  {% if allocation_preview.assignments and not allocation_preview.shortages %}
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="plan_token" value="{{ allocation_preview.plan_token }}">
+      <button class="button default" type="submit" name="action" value="apply-allocation">Подтвердить распределение</button>
+    </form>
+  {% endif %}
+{% endif %}

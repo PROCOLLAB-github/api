@@ -1,7 +1,7 @@
 # Roadmap: DEV-076, DEV-056
 
 from django.conf import settings
-from django.urls import path
+from django.urls import include, path
 
 from news.views import NewsDetail, NewsDetailSetLiked, NewsDetailSetViewed, NewsList
 from partner_programs.applications_views import (
@@ -45,6 +45,15 @@ from partner_programs.organizer_views import (
 )
 from partner_programs.program_guide_views import ManagementHelpStateView
 from partner_programs.program_material_views import ProgramMaterialsView, ProgramMaterialView
+from partner_programs.project_bulk_api import (
+    ProjectBulkApplyView,
+    ProjectBulkExpertsView,
+    ProjectBulkPreviewView,
+    ProjectBulkSelectionView,
+)
+from partner_programs.project_evaluation_detail_views import ProgramProjectEvaluationDetailView
+from partner_programs.project_team_views import ProgramProjectTeamView
+from partner_programs.published_projects_api import PublishedProgramProjectsView
 from partner_programs.project_case_views import (
     ProgramProjectCaseApplyView,
     ProgramProjectCasePreviewView,
@@ -58,6 +67,7 @@ from partner_programs.project_manual_submission_views import (
     ProgramProjectSubmissionApplyView,
     ProgramProjectSubmissionPreviewView,
 )
+from partner_programs.project_form_views import ManagementProjectFormView
 from partner_programs.project_field_views import (
     ManagementProjectFieldsView,
     ManagementProjectFieldView,
@@ -132,6 +142,12 @@ from partner_programs.widget_views import ProgramRoleWidgetAPIView
 from partner_programs.attention_views import AttentionActionView
 from partner_programs.report_views import ProgramReportView
 from project_rates.workspace_views import (
+    AllocationApplyView,
+    AllocationView,
+    EvaluatorsView,
+    ExpertCaseScopeView,
+    ExpertsBulkView,
+    ExpertsExportView,
     ExpertsView,
     InvitationActionView,
     ProjectExpertsView,
@@ -140,7 +156,13 @@ from project_rates.workspace_views import (
 app_name = "partner_programs"
 
 urlpatterns = [
+    path("", include("partner_programs.solution_urls")),
     path("capabilities/", ProgramCapabilitiesView.as_view()),
+    path(
+        "<int:pk>/published-projects/",
+        PublishedProgramProjectsView.as_view(),
+        name="published-projects",
+    ),
     path("drafts/", ProgramDraftCreateView.as_view()),
     path("managed-launch/", ManagedLaunchProgramsView.as_view()),
     path("<int:pk>/management/", ManagementOverviewView.as_view()),
@@ -183,6 +205,31 @@ urlpatterns = [
     ),
     path("<int:pk>/management/settings/cases/", ManagementCasesView.as_view()),
     path(
+        "<int:pk>/management/project-form/",
+        ManagementProjectFormView.as_view(),
+        name="management-project-form",
+    ),
+    path(
+        "<int:pk>/management/projects/selection/",
+        ProjectBulkSelectionView.as_view(),
+        name="management-project-bulk-selection",
+    ),
+    path(
+        "<int:pk>/management/projects/bulk/preview/",
+        ProjectBulkPreviewView.as_view(),
+        name="management-project-bulk-preview",
+    ),
+    path(
+        "<int:pk>/management/projects/bulk/apply/",
+        ProjectBulkApplyView.as_view(),
+        name="management-project-bulk-apply",
+    ),
+    path(
+        "<int:pk>/management/projects/bulk/experts/",
+        ProjectBulkExpertsView.as_view(),
+        name="management-project-bulk-experts",
+    ),
+    path(
         "<int:pk>/management/projects/<int:link_id>/detach/preview/",
         ProgramProjectDetachPreviewView.as_view(),
         name="management-project-detach-preview",
@@ -201,6 +248,16 @@ urlpatterns = [
         "<int:pk>/management/projects/<int:link_id>/submit/apply/",
         ProgramProjectSubmissionApplyView.as_view(),
         name="management-project-submit-apply",
+    ),
+    path(
+        "<int:pk>/management/projects/<int:link_id>/team/",
+        ProgramProjectTeamView.as_view(),
+        name="management-project-team",
+    ),
+    path(
+        "<int:pk>/management/projects/<int:link_id>/evaluation/",
+        ProgramProjectEvaluationDetailView.as_view(),
+        name="management-project-evaluation",
     ),
     path(
         "<int:pk>/management/projects/<int:link_id>/case/",
@@ -313,6 +370,21 @@ urlpatterns = [
         "<int:pk>/management/experts/", ExpertsView.as_view(), name="management-experts"
     ),
     path(
+        "<int:pk>/management/experts/export/",
+        ExpertsExportView.as_view(),
+        name="management-experts-export",
+    ),
+    path(
+        "<int:pk>/management/experts/bulk/",
+        ExpertsBulkView.as_view(),
+        name="management-experts-bulk",
+    ),
+    path(
+        "<int:pk>/management/experts/<int:expert_id>/cases/",
+        ExpertCaseScopeView.as_view(),
+        name="management-expert-case-scope",
+    ),
+    path(
         "<int:pk>/management/expert-invitations/<int:invitation_id>/<str:action>/",
         InvitationActionView.as_view(),
         name="management-expert-invitation-action",
@@ -321,6 +393,21 @@ urlpatterns = [
         "<int:pk>/management/project-experts/",
         ProjectExpertsView.as_view(),
         name="management-project-experts",
+    ),
+    path(
+        "<int:pk>/management/expert-allocation/",
+        AllocationView.as_view(),
+        name="management-expert-allocation",
+    ),
+    path(
+        "<int:pk>/management/expert-allocation/apply/",
+        AllocationApplyView.as_view(),
+        name="management-expert-allocation-apply",
+    ),
+    path(
+        "<int:pk>/management/evaluators/",
+        EvaluatorsView.as_view(),
+        name="management-evaluators",
     ),
     path(
         "<int:pk>/management/results/",

@@ -143,9 +143,20 @@ def participant_widget_metrics(program, user):
     return result
 
 
-def build_program_role_widget(program, user):
+def build_program_role_widget(program, user, *, participant_view=False):
     """Возвращает только разрешённую ветвь роли текущего пользователя в программе."""
-    role = require_widget_role(program, user)
+    if participant_view and PartnerProgramUserProfile.objects.filter(
+        partner_program=program, user=user
+    ).exists():
+        role = "participant"
+    else:
+        role = require_widget_role(program, user)
+        if participant_view and role != "participant":
+            raise PermissionDenied("Вы не зарегистрированы в программе.")
+    if program.solution_storage_mode == "solution":
+        from partner_programs.services.solution_role_analytics import build_solution_role_widget
+
+        return build_solution_role_widget(program, user, role)
     result = {
         "program_id": program.pk,
         "role": role,

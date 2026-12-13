@@ -232,6 +232,7 @@ class ProgramPublicationAdminMixin:
                     "launch_settings",
                     self.settings_view,
                 ),
+                ("<int:object_id>/launch/project-form/", "project_form", self.project_form_view),
                 ("<int:object_id>/launch/preview/", "launch_preview", self.preview_view),
                 ("<int:object_id>/launch/publish/", "publish", self.publish_view),
                 (
@@ -360,6 +361,11 @@ class ProgramPublicationAdminMixin:
             section=section,
             status=status,
         )
+
+    def project_form_view(self, request, object_id):
+        from partner_programs.project_form_admin import project_form_admin
+
+        return project_form_admin(request, object_id, model_admin=self)
 
     @method_decorator(require_safe)
     def preview_view(self, request, object_id):

@@ -11,13 +11,9 @@ from files.serializers import UserFileSerializer
 from industries.models import Industry
 from partner_programs.models import (
     PartnerProgram,
-    PartnerProgramFieldValue,
     PartnerProgramProject,
 )
-from partner_programs.serializers import (
-    PartnerProgramFieldSerializer,
-    PartnerProgramFieldValueSerializer,
-)
+from partner_programs.services.project_fields import program_link_form
 from projects.models import (
     Achievement,
     Collaborator,
@@ -96,6 +92,7 @@ class PartnerProgramProjectSerializer(serializers.ModelSerializer):
     can_submit = serializers.SerializerMethodField()
     program_fields = serializers.SerializerMethodField()
     program_field_values = serializers.SerializerMethodField()
+    sections = serializers.SerializerMethodField()
 
     class Meta:
         model = PartnerProgramProject
@@ -105,6 +102,7 @@ class PartnerProgramProjectSerializer(serializers.ModelSerializer):
             "program_id",
             "is_submitted",
             "can_submit",
+            "sections",
             "program_fields",
             "program_field_values",
         ]
@@ -116,15 +114,25 @@ class PartnerProgramProjectSerializer(serializers.ModelSerializer):
             and obj.partner_program.is_project_submission_open()
         )
 
+    def to_representation(self, instance):
+        self.link_form = program_link_form(instance)
+        return super().to_representation(instance)
+
+    def get_sections(self, obj):
+        return self.link_form["sections"]
+
     def get_program_fields(self, obj):
-        fields_qs = obj.partner_program.fields.all()
-        return PartnerProgramFieldSerializer(fields_qs, many=True).data
+        return [
+            {key: value for key, value in field.items() if key != "value"}
+            for field in self.link_form["fields"]
+        ]
 
     def get_program_field_values(self, obj):
-        values_qs = PartnerProgramFieldValue.objects.filter(
-            program_project=obj
-        ).select_related("field")
-        return PartnerProgramFieldValueSerializer(values_qs, many=True).data
+        return [
+            {"field_name": field["name"], "value": field["value"]}
+            for field in self.link_form["fields"]
+            if field["value"] is not None
+        ]
 
 
 class ResponsibleMiniSerializer(serializers.ModelSerializer):
@@ -283,12 +291,11 @@ class ProjectDetailSerializer(serializers.ModelSerializer):
 
     def get_partner_program(self, project):
         user = getattr(self.context.get("request"), "user", None)
-        link = None
-        if (
-            user
-            and user.is_authenticated
-            and not has_project_level_read_access(user, project)
-        ):
+        link = self.context.get("program_link")
+        if link is not None:
+            return PartnerProgramProjectSerializer(link).data
+        independent_access = has_project_level_read_access(user, project)
+        if user and user.is_authenticated and not independent_access:
             link = (
                 program_role_project_links(user, project)
                 .select_related("partner_program")
@@ -305,7 +312,15 @@ class ProjectDetailSerializer(serializers.ModelSerializer):
                 .order_by("pk")
                 .first()
             )
-        return PartnerProgramProjectSerializer(link).data if link is not None else None
+        if link is None:
+            return None
+        data = PartnerProgramProjectSerializer(link).data
+        link_count = project.program_links.count()
+        if link_count > 1:
+            data.pop("sections")
+        if independent_access:
+            data["program_link_count"] = link_count
+        return data
 
     @classmethod
     def get_partner_program_tags(cls, project):

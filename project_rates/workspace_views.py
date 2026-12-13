@@ -14,7 +14,9 @@ from rest_framework_simplejwt.tokens import RefreshToken
 from partner_programs.models import PartnerProgram
 from partner_programs.services.evaluation_access import managed_program
 from project_rates import workspace as service
+from project_rates import workspace_allocation
 from project_rates.models import ExpertInvitation
+from project_rates.roster_excel import roster_excel_response
 from users.models import CustomUser
 
 
@@ -44,6 +46,41 @@ class RevisionWrite(serializers.Serializer):
     revision = serializers.CharField(max_length=64)
 
 
+class CaseScopeWrite(RevisionWrite):
+    all_cases = serializers.BooleanField()
+    case_names = serializers.ListField(
+        child=serializers.CharField(
+            allow_null=True, max_length=1000, trim_whitespace=False
+        ),
+        max_length=1000,
+    )
+
+
+class ExpertRosterQuery(serializers.Serializer):
+    q = serializers.CharField(max_length=200, allow_blank=True, default="")
+    status = serializers.ChoiceField(
+        choices=("all", "joined", "pending", "expired", "revoked"), default="all"
+    )
+
+
+class ExpertsBulkWrite(CaseScopeWrite):
+    action = serializers.ChoiceField(choices=("cases", "resend", "revoke"))
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=10000, default=list
+    )
+    invitation_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=10000, default=list
+    )
+    all_cases = serializers.BooleanField(default=True)
+    case_names = serializers.ListField(
+        child=serializers.CharField(
+            allow_null=True, max_length=1000, trim_whitespace=False
+        ),
+        max_length=1000,
+        default=list,
+    )
+
+
 class ProjectExpertsWrite(RevisionWrite):
     project_ids = serializers.ListField(
         child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=10000
@@ -52,6 +89,48 @@ class ProjectExpertsWrite(RevisionWrite):
         child=serializers.IntegerField(min_value=1), max_length=1000
     )
     mode = serializers.ChoiceField(choices=["add", "replace"], default="add")
+
+
+class CasePoolWrite(serializers.Serializer):
+    case_name = serializers.CharField(allow_null=True, max_length=1000)
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+
+
+class AllocationOverrideWrite(serializers.Serializer):
+    project_id = serializers.IntegerField(min_value=1)
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+
+
+class AllocationWrite(serializers.Serializer):
+    expert_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), max_length=1000
+    )
+    project_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1), required=False, max_length=10000
+    )
+    case_pools = CasePoolWrite(many=True, required=False, max_length=1000)
+    revision = serializers.CharField(max_length=64, required=False)
+    seed = serializers.IntegerField(min_value=0, max_value=2147483647, required=False)
+    previous_plan_token = serializers.CharField(max_length=500000, required=False)
+    assignment_overrides = AllocationOverrideWrite(
+        many=True, required=False, max_length=10000
+    )
+
+
+class AllocationApplyWrite(serializers.Serializer):
+    plan_token = serializers.CharField(max_length=500000)
+
+
+class QuotaPreviewWrite(serializers.Serializer):
+    required_evaluators = serializers.IntegerField(min_value=1, max_value=1000)
+
+
+class QuotaWrite(QuotaPreviewWrite, RevisionWrite):
+    pass
 
 
 @translation.override("ru")
@@ -87,8 +166,43 @@ class ExpertsView(PrivateView):
         )
 
 
+class ExpertsExportView(PrivateView):
+    def get(self, request, pk):
+        program = managed_program(pk, request.user)
+        return roster_excel_response(
+            program, validated(ExpertRosterQuery, request.query_params)
+        )
+
+
+class ExpertsBulkView(PrivateView):
+    def post(self, request, pk):
+        return Response(
+            service.bulk_experts(
+                pk, request.user, validated(ExpertsBulkWrite, request.data)
+            )
+        )
+
+
+class ExpertCaseScopeView(PrivateView):
+    def put(self, request, pk, expert_id):
+        return Response(
+            service.save_case_scope(
+                pk, request.user, expert_id, validated(CaseScopeWrite, request.data)
+            )
+        )
+
+
 class InvitationActionView(PrivateView):
     def post(self, request, pk, invitation_id, action):
+        if action == "cases":
+            return Response(
+                service.save_invitation_case_scope(
+                    pk,
+                    request.user,
+                    invitation_id,
+                    validated(CaseScopeWrite, request.data),
+                )
+            )
         if action == "revoke":
             service.revoke(pk, request.user, invitation_id)
             return Response(status=204)
@@ -102,6 +216,40 @@ class ProjectExpertsView(PrivateView):
         return Response(
             service.save_project_experts(
                 pk, request.user, validated(ProjectExpertsWrite, request.data)
+            )
+        )
+
+
+class AllocationView(PrivateView):
+    def post(self, request, pk):
+        return Response(
+            workspace_allocation.preview_allocation(
+                pk, request.user, validated(AllocationWrite, request.data)
+            )
+        )
+
+
+class AllocationApplyView(PrivateView):
+    def post(self, request, pk):
+        data = validated(AllocationApplyWrite, request.data)
+        return Response(
+            workspace_allocation.apply_allocation(pk, request.user, data["plan_token"])
+        )
+
+
+class EvaluatorsView(PrivateView):
+    def post(self, request, pk):
+        data = validated(QuotaPreviewWrite, request.data)
+        return Response(
+            workspace_allocation.preview_quota(
+                pk, request.user, data["required_evaluators"]
+            )
+        )
+
+    def put(self, request, pk):
+        return Response(
+            workspace_allocation.save_quota(
+                pk, request.user, validated(QuotaWrite, request.data)
             )
         )
 

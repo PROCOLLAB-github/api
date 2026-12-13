@@ -1,0 +1,9 @@
+<fieldset>
+  <legend>Кейсы эксперта</legend>
+  <label><input type="radio" name="scope" value="all"{% if expert.all_cases or not expert %} checked{% endif %}> Все кейсы</label>
+  <label><input type="radio" name="scope" value="selected"{% if expert and not expert.all_cases %} checked{% endif %}> Выбранные кейсы</label>
+  {% for case in cases %}
+    <label><input type="checkbox" name="case" value="case:{{ case }}"{% if expert and case in expert.case_names %} checked{% endif %}> {{ case }}</label>
+  {% endfor %}
+  <label><input type="checkbox" name="case" value="without_case"{% if expert and None in expert.case_names %} checked{% endif %}> Без кейса</label>
+</fieldset>

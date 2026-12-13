@@ -1,4 +1,8 @@
-from rest_framework.permissions import BasePermission
+from functools import wraps
+
+from django.conf import settings
+from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from partner_programs.models import (
     Application,
@@ -7,6 +11,116 @@ from partner_programs.models import (
     Team,
     TeamMember,
 )
+
+
+PROGRAM_CREATION_PERMISSION = "partner_programs.add_partnerprogram"
+
+
+def can_create_program(user) -> bool:
+    return bool(
+        user and user.is_authenticated and user.has_perm(PROGRAM_CREATION_PERMISSION)
+    )
+
+
+def require_create_program(user):
+    if not can_create_program(user):
+        raise PermissionDenied("Администратор еще не выдал вам право создания программ.")
+
+
+class CanCreateProgram(BasePermission):
+    def has_permission(self, request, view):
+        require_create_program(request.user)
+        return True
+
+
+def active_programs(queryset):
+    if not settings.PROGRAM_SOLUTIONS_ENABLED:
+        return queryset.exclude(solution_storage_mode="solution")
+    return queryset
+
+
+class SolutionFlowEnabled(BasePermission):
+    def has_permission(self, request, view):
+        if not settings.PROGRAM_SOLUTIONS_ENABLED:
+            raise NotFound()
+        return True
+
+
+class ProgramDraftVisibility(BasePermission):
+    """One boundary for every program route, after DRF authentication."""
+
+    def has_permission(self, request, view):
+        from partner_programs.models import PartnerProgramProject
+
+        if "partner-program-projects/" in request.path:
+            link = (
+                PartnerProgramProject.objects.select_related("partner_program", "project")
+                .filter(pk=view.kwargs.get("pk"))
+                .first()
+            )
+            view.visibility_program_link = link
+            program = link.partner_program if link else None
+        else:
+            pk = view.kwargs.get("partnerprogram_pk") or view.kwargs.get("pk")
+            program = PartnerProgram.objects.filter(pk=pk).first() if isinstance(pk, int) and 0 < pk < 2**63 else None
+        # Reuse this read in read-only views, never for transactional writes.
+        view.visibility_program = program
+        if (
+            program
+            and program.solution_storage_mode == "solution"
+            and not settings.PROGRAM_SOLUTIONS_ENABLED
+        ):
+            setattr(
+                getattr(request, "_request", request), "_program_draft_response", True
+            )
+            raise NotFound()
+        if program is None or not program.draft:
+            return True
+        setattr(getattr(request, "_request", request), "_program_draft_response", True)
+        if not can_manage_program(request.user, program):
+            raise NotFound()
+        if request.method not in SAFE_METHODS and not (
+            "/management/" in request.path or "/news/" in request.path
+        ):
+            # Previewing a draft never enrolls, views, likes or creates a solution.
+            raise NotFound()
+        return True
+
+
+def program_view(view_class, **kwargs):
+    view = view_class.as_view(
+        permission_classes=[ProgramDraftVisibility, *view_class.permission_classes],
+        **kwargs,
+    )
+
+    @wraps(view)
+    def dispatch(request, *args, **view_kwargs):
+        response = view(request, *args, **view_kwargs)
+        if getattr(request, "_program_draft_response", False):
+            response["Cache-Control"] = "private, no-store"
+        return response
+
+    return dispatch
+
+
+def can_manage_program(user, program: PartnerProgram) -> bool:
+    from partner_programs.services.evaluation_access import is_evaluation_manager
+
+    return bool(user and is_evaluation_manager(user, program))
+
+
+def manageable_solution_programs(user):
+    from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
+
+    programs = PartnerProgram.objects.filter(solution_storage_mode="solution")
+    if not settings.PROGRAM_SOLUTIONS_ENABLED or not user.is_authenticated or not user.is_active:
+        return programs.none()
+    if user.is_superuser or (
+        user.is_staff and user.has_perm("partner_programs.change_partnerprogram")
+        and not user.groups.filter(name=SCOPED_ADMIN_GROUP).exists()
+    ):
+        return programs
+    return programs.filter(managers=user)
 
 
 def _is_authenticated(user) -> bool:

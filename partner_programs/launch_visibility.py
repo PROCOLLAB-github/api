@@ -1,5 +1,6 @@
 from functools import wraps
 
+from django.db.models import Q
 from django.utils.cache import add_never_cache_headers
 from rest_framework.exceptions import NotFound
 from rest_framework.permissions import BasePermission, SAFE_METHODS
@@ -9,7 +10,9 @@ from partner_programs.services.evaluation_access import is_evaluation_manager
 
 
 def enforce_launch_visibility(request, program, *, allow_news=False):
-    if program is None or not program.launch_managed:
+    if program is None or not (
+        program.launch_managed or (program.draft and program.solution_storage_mode == "solution")
+    ):
         return
     request._request.private_program_launch = True
     if program.draft and (
@@ -34,7 +37,9 @@ def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_ne
             if key is None:
                 # Schema generation checks permissions without a concrete URL.
                 return True
-            programs = PartnerProgram.objects.filter(launch_managed=True)
+            programs = PartnerProgram.objects.filter(
+                Q(launch_managed=True) | Q(draft=True, solution_storage_mode="solution")
+            )
             if project_link:
                 programs = programs.filter(
                     pk__in=PartnerProgramProject.objects.filter(pk=key).values(

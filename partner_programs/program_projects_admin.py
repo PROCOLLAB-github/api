@@ -8,9 +8,10 @@ from django.db.models import Q
 from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
-from django.views.decorators.http import require_safe
+from django.views.decorators.http import require_http_methods, require_safe
 
 from partner_programs.models import PartnerProgram
+from partner_programs.program_projects_bulk_admin import program_projects_bulk_action
 from partner_programs.serializers.project_case_drilldown import (
     EVALUATION_FILTER_CHOICES,
     INVALID_EVALUATION_FILTER,
@@ -25,7 +26,9 @@ from partner_programs.project_detach_admin import ADMIN_PROJECT_DETACH
 from partner_programs.project_manual_submission_admin import ADMIN_MANUAL_SUBMISSION
 from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.services.project_case_drilldown import case_project_rows
+from partner_programs.services.project_evaluation_detail import project_evaluation_detail
 from partner_programs.services.project_fields import program_link_fields
+from partner_programs.services.project_team_snapshot import project_team_snapshot
 
 
 PAGE_SIZE = 25
@@ -123,7 +126,7 @@ def _project_filters(params, program, field):
     )
 
 
-@require_safe
+@require_http_methods(["GET", "HEAD", "POST"])
 def program_projects_page(request, object_id):
     program = _program_for_project_report(request.user, object_id)
     can_export = is_evaluation_manager(request.user, program)
@@ -135,8 +138,20 @@ def program_projects_page(request, object_id):
     results = []
     paging_query = ""
     selection = form.selection() if form.is_valid() else None
+    can_bulk = (
+        can_export and not (program.launch_managed and program.draft)
+        and getattr(program, "solution_storage_mode", "legacy_project") != "solution"
+    )
+    if request.method == "POST":
+        if not can_export:
+            raise PermissionDenied("У вас нет доступа к массовым действиям этой программы.")
+        if selection is None:
+            return HttpResponseBadRequest("Проверьте выбранные фильтры.")
+        return program_projects_bulk_action(request, program, selection)
     if selection is not None:
-        rows = case_project_rows(program, field=field, selection=selection)
+        rows = case_project_rows(
+            program, field=field, selection=selection, include_status=can_export
+        )
         page = Paginator(rows, PAGE_SIZE).get_page(request.GET.get("page"))
         results = ProjectCaseRowSerializer(page.object_list, many=True).data
         paging_query = urlencode({
@@ -150,6 +165,7 @@ def program_projects_page(request, object_id):
         "form": form,
         "cases_configured": bool(form.query_context["case_options"]),
         "can_filter_evaluation": can_export and program.is_competitive,
+        "can_bulk": can_bulk,
         "export_url": reverse("admin:program_projects_export", args=[program.pk])
         if can_export and selection is not None
         else None,
@@ -180,7 +196,9 @@ def program_project_page(request, object_id, link_id):
     links = case_project_rows(program, field=field, selection={"case_scope": "all"})
     link = get_object_or_404(links, pk=link_id)
     project = ProjectCaseRowSerializer(link).data
+    can_manage = is_evaluation_manager(request.user, program)
     snapshot = program_link_fields(link.pk, request.user)
+    evaluation = project_evaluation_detail(program, link.pk) if can_manage else None
     list_url = reverse("admin:program_projects_page", args=[program.pk])
     query = request.GET.urlencode()
     context = {
@@ -206,6 +224,8 @@ def program_project_page(request, object_id, link_id):
         ),
         "submitted_at": link.datetime_submitted if link.submitted else None,
         "project_fields": snapshot["fields"],
+        "team": project_team_snapshot(link) if can_manage else None,
+        "evaluation": evaluation,
         "presentation_href": _safe_presentation_href(project["project"]["presentation_address"]),
         "list_url": f"{list_url}?{query}" if query else list_url,
         "can_view_project": request.user.has_perm("projects.view_project") or request.user.has_perm(

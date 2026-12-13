@@ -105,6 +105,10 @@ class ProjectCaseRowSerializer(serializers.Serializer):
     team_size = serializers.IntegerField()
     linked_at = serializers.DateTimeField(source="datetime_created")
     submitted = serializers.BooleanField()
+    draft = serializers.BooleanField(source="project.draft")
+    evaluation_status = serializers.CharField(source="status", required=False)
+    assignments_total = serializers.IntegerField(required=False)
+    assignments_completed = serializers.IntegerField(required=False)
     submitted_at = serializers.SerializerMethodField()
 
     def get_case(self, link):

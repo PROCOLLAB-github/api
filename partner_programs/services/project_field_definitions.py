@@ -3,6 +3,7 @@
 from django.core.exceptions import ValidationError
 
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
+from partner_programs.project_form_policy import STANDARD_FIELDS
 
 
 CHOICE_TYPES = {"select", "radio"}
@@ -10,6 +11,8 @@ OPTIONS_TYPES = CHOICE_TYPES | {"checkbox"}
 
 
 def validate_project_field_evolution(previous, current):
+    if previous and previous.name in STANDARD_FIELDS and current.field_type != previous.field_type:
+        raise ValidationError({"field_type": "Нельзя изменить тип стандартного поля."})
     if (
         not previous
         or previous.name == PROGRAM_CASE_FIELD_NAME
@@ -37,5 +40,7 @@ def project_field_has_answers(field):
 
 
 def validate_project_field_deletion(field):
+    if field.name in STANDARD_FIELDS:
+        raise ValidationError("Стандартное поле можно скрыть в форме проекта.")
     if project_field_has_answers(field):
         raise ValidationError("Нельзя удалить поле проекта с сохранёнными ответами.")

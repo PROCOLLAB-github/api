@@ -8,6 +8,7 @@ from django.core.files.uploadedfile import InMemoryUploadedFile, TemporaryUpload
 from requests import Response
 
 from files.constants import SUPPORTED_IMAGES_TYPES
+from files.content import detect_content_type
 from files.exceptions import SelectelUploadError
 from files.helpers import convert_image_to_webp
 from files.models import UserFile
@@ -19,7 +20,7 @@ User = get_user_model()
 
 class File:
     def __init__(
-        self, file: TemporaryUploadedFile | InMemoryUploadedFile, quality: int = 70
+        self, file: TemporaryUploadedFile | InMemoryUploadedFile, quality: int = 70, *, preserve_original: bool = False
     ):
         self.size = file.size
         self.name = File._get_name(file)
@@ -28,12 +29,13 @@ class File:
         self.content_type = file.content_type
 
         # we can compress given type of image
-        if self.content_type in SUPPORTED_IMAGES_TYPES:
+        if not preserve_original and self.content_type in SUPPORTED_IMAGES_TYPES:
             webp_image = convert_image_to_webp(file, quality)
             self.buffer = webp_image.buffer()
             self.size = webp_image.size
             self.content_type = "image/webp"
             self.extension = "webp"
+        self.detected_mime_type = detect_content_type(self.buffer)
 
     @staticmethod
     def _get_name(file) -> str:
@@ -71,6 +73,7 @@ class SelectelSwiftStorage(Storage):
             name=file.name,
             extension=file.extension,
             mime_type=file.content_type,
+            detected_mime_type=file.detected_mime_type,
             size=file.size,
         )
 
@@ -142,15 +145,20 @@ class CDN:
         file: TemporaryUploadedFile | InMemoryUploadedFile,
         user: User,
         quality: int = 70,
+        *,
+        preserve_original: bool = False,
     ) -> FileInfo:
-        return self.storage.upload(File(file, quality), user)
+        return self.storage.upload(
+            File(file, quality, preserve_original=preserve_original), user
+        )
 
 
 uploads_cdn = CDN(storage=SelectelSwiftStorage())
 
 
-def store_user_file(cdn, uploaded_file, user):
-    info = cdn.upload(uploaded_file, user)
+def store_user_file(cdn, uploaded_file, user, *, preserve_original=False):
+    options = {"preserve_original": True} if preserve_original else {}
+    info = cdn.upload(uploaded_file, user, **options)
     return UserFile.objects.create(
         user=user,
         link=info.url,
@@ -158,4 +166,5 @@ def store_user_file(cdn, uploaded_file, user):
         size=info.size,
         extension=info.extension,
         mime_type=info.mime_type,
+        detected_mime_type=info.detected_mime_type,
     )

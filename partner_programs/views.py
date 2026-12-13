@@ -3,6 +3,7 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.db.models.fields.json import KeyTextTransform
 from django.shortcuts import get_object_or_404
+from partner_programs.permissions import active_programs
 from django.utils import timezone
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, permissions, status
@@ -55,6 +56,7 @@ from partner_programs.services import (
     register_user_to_program,
     require_can_apply_project_to_program,
 )
+from partner_programs.project_form_policy import project_sections, visible_project_fields
 from partner_programs.serializers import PartnerProgramFieldValueUpdateSerializer
 from partner_programs.services.project_fields import (
     program_link_fields,
@@ -98,7 +100,7 @@ class PartnerProgramList(generics.ListCreateAPIView):
         program.managers.add(actor)
 
     def get_queryset(self):
-        base_qs = super().get_queryset().annotate(
+        base_qs = active_programs(super().get_queryset()).annotate(
             published_registration_mode=KeyTextTransform("mode", "registration_config__published")
         )
         participating_flag = self.request.query_params.get("participating")
@@ -112,6 +114,11 @@ class PartnerProgramList(generics.ListCreateAPIView):
                 partner_program_profiles__user=self.request.user,
                 datetime_finished__gte=now,
             ).distinct()
+
+        search = self.request.query_params.get("search", "").strip()
+        if search:
+            qs = qs.filter(name__icontains=search)
+        qs = qs.order_by("-datetime_created", "-pk")
 
         user = self.request.user
         if not user.is_authenticated:
@@ -135,6 +142,9 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     serializer_class = PartnerProgramForUnregisteredUserSerializer
 
+    def get_queryset(self):
+        return active_programs(super().get_queryset())
+
     def get(self, request, *args, **kwargs):
         program = self.get_object()
         program_user_profile = None
@@ -151,8 +161,13 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
         can_manage_launch = program.launch_managed and is_evaluation_manager(
             request.user, program
         )
+        solution_mode = program.solution_storage_mode == "solution"
+        if solution_mode:
+            from partner_programs.services.publishing import publish_program_if_due
+
+            publish_program_if_due(program)
         current_project_application = None
-        if is_user_member:
+        if is_user_member and not solution_mode:
             current_project_application = get_current_project_application(
                 program_id=program.pk,
                 user_id=request.user.pk,
@@ -187,6 +202,19 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             )
         data["is_user_member"] = is_user_member
         data["current_project_application"] = current_project_application
+        if program.publish_projects_after_finish:
+            from partner_programs.published_projects_api import published_projects_available
+
+            data["published_projects_available"] = published_projects_available(program)
+        if solution_mode:
+            from partner_programs.solution_api import context_data
+
+            data["solution_storage_mode"] = program.solution_storage_mode
+
+            if request.user.is_authenticated and is_user_member:
+                solution = context_data(program, request.user)
+                data["solution_action_available"] = solution["can_create"]
+                data["solution_action_blocked_reason"] = solution["blocked_reason"]
         data["is_user_expert"] = bool(
             request.user.is_authenticated
             and program.experts.filter(user_id=request.user.pk).exists()
@@ -236,12 +264,13 @@ class PartnerProgramProjectApplyView(GenericAPIView):
         program = self.get_object()
         require_can_apply_project_to_program(program=program, user=request.user)
 
-        fields_qs = program.fields.all()
+        fields_qs = visible_project_fields(program)
         return Response(
             {
                 "program_id": program.id,
                 "can_submit": program.is_project_submission_open(),
                 "submission_deadline": program.get_project_submission_deadline(),
+                "sections": project_sections(program),
                 "program_fields": PartnerProgramFieldSerializer(
                     fields_qs, many=True
                 ).data,
@@ -465,7 +494,8 @@ class PartnerProgramProjectsAPIView(generics.ListAPIView):
 
         program = get_object_or_404(PartnerProgram, pk=self.kwargs["pk"])
         field = get_program_case_field(program)
-        if "evaluation" in request.query_params and not is_evaluation_manager(request.user, program):
+        can_view_evaluation = is_evaluation_manager(request.user, program)
+        if "evaluation" in request.query_params and not can_view_evaluation:
             raise PermissionDenied("У вас нет доступа к проектам этой программы.")
         query = ProjectCaseListQuerySerializer(
             data=request.query_params,
@@ -476,7 +506,9 @@ class PartnerProgramProjectsAPIView(generics.ListAPIView):
         )
         query.is_valid(raise_exception=True)
         selection = query.validated_data
-        rows = case_project_rows(program, field=field, selection=selection)
+        rows = case_project_rows(
+            program, field=field, selection=selection, include_status=can_view_evaluation
+        )
         paginator = ProjectAnalyticsAttentionPagination(selection)
         page = paginator.paginate_queryset(rows, request, view=self)
         response = paginator.get_paginated_response(

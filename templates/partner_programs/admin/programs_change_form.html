@@ -15,7 +15,10 @@
     {% if program_participants_url %}
         <li><a href="{{ program_participants_url }}">Участники и анкеты</a></li>
     {% endif %}
-    {% if program_projects_url %}
+    {% if original.solution_storage_mode == "solution" %}
+        <li><a href="{% url 'admin:program_solution_management' original.pk %}">Заявки на основе решений</a></li>
+    {% endif %}
+    {% if program_projects_url and original.solution_storage_mode != "solution" %}
         <li><a href="{{ program_projects_url }}">Проекты программы</a></li>
     {% endif %}
     {% if program_project_fields_url %}

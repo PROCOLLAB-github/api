@@ -26,6 +26,10 @@ app.conf.beat_schedule = {
         "task": "partner_programs.tasks.publish_finished_program_projects_task",
         "schedule": crontab(minute=0, hour=6),
     },
+    "publish_finished_program_solutions": {
+        "task": "partner_programs.tasks.publish_finished_program_solutions_task",
+        "schedule": crontab(minute=0, hour=6),
+    },
 }
 
 app.conf.beat_schedule["retry_attention_reminders"] = {

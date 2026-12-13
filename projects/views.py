@@ -10,7 +10,7 @@ from django_filters import rest_framework as filters
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, permissions, status, viewsets
-from rest_framework.exceptions import NotFound
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.generics import ListAPIView
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -23,6 +23,7 @@ from partner_programs.models import (
     PartnerProgramProject,
     PartnerProgramUserProfile,
 )
+from projects.access import has_program_link_read_access
 from projects.exceptions import CollaboratorDoesNotExist
 from projects.cover_reset import reset_project_cover
 from projects.filters import ProjectFilter
@@ -66,6 +67,7 @@ from projects.serializers import (
     ProjectSubscribersListSerializer,
     ResourceSerializer,
 )
+from projects.team_policy import validate_legacy_admission_to_solution_program
 from users.models import LikesOnProject
 from users.serializers import UserListSerializer
 from vacancy.serializers import VacancyResponseManagerSerializer
@@ -157,12 +159,21 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
+        context = self.get_serializer_context()
+        link_id = request.query_params.get("program_link_id")
+        if link_id is not None:
+            if not link_id.isascii() or not link_id.isdecimal() or len(link_id) > 19:
+                raise NotFound("Связь проекта с программой не найдена.")
+            link = get_object_or_404(
+                instance.program_links.select_related("project", "partner_program"),
+                pk=link_id,
+            )
+            if not has_program_link_read_access(request.user, link):
+                raise NotFound("Связь проекта с программой не найдена.")
+            context["program_link"] = link
         if request.user.is_authenticated:
             add_view(instance, request.user)
-        else:
-            # TODO: add view adding for users who are not logged in
-            pass
-        serializer = self.get_serializer(instance)
+        serializer = self.get_serializer(instance, context=context)
         return Response(serializer.data)
 
     def put(self, request, pk, **kwargs):
@@ -284,14 +295,24 @@ class ProjectCollaborators(generics.GenericAPIView):
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
+    @transaction.atomic
     def post(self, request, pk: int):
-        """add collaborators to the project"""
-        m2m_manager = self.get_object().collaborators
+        """Add collaborators under the same program lock as Solution admission."""
+        instance = self.get_object()
+        project = Project.objects.select_for_update().get(pk=instance.pk)
+        self.check_object_permissions(request, project)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        collaborators = serializer.validated_data["collaborators"]
-        for user in collaborators:
-            m2m_manager.add(user)
+        collaborators = serializer.validated_data["collaborator_set"]
+        ids = {collaborator["user"]["id"] for collaborator in collaborators}
+        if User.objects.filter(pk__in=ids).count() != len(ids):
+            raise ValidationError({"collaborators": "Выберите существующих пользователей."})
+        validate_legacy_admission_to_solution_program(project, ids)
+        for collaborator in collaborators:
+            Collaborator.objects.get_or_create(
+                project=project, user_id=collaborator["user"]["id"],
+                defaults={"role": collaborator.get("role")},
+            )
         return Response(status=200)
 
     def delete(self, request, pk: int):

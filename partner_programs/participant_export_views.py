@@ -2,10 +2,11 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 
 from partner_programs.participant_registration_views import ProgramParticipantRegistrationView
+from partner_programs.serializers.participants import ParticipantListQuery
 from partner_programs.services import participant_export_jobs as jobs
 
 
-class ParticipantExportQuery(serializers.Serializer):
+class ParticipantExportQuery(ParticipantListQuery):
     search = serializers.CharField(allow_blank=True, default="", max_length=jobs.MAX_SEARCH_LENGTH)
 
 
@@ -30,9 +31,10 @@ class ParticipantExportJobsView(ParticipantExportView):
         program = self.export_program(program_id)
         data = ParticipantExportRequest(data=request.data)
         data.is_valid(raise_exception=True)
-        search = data.validated_data["query"]["search"]
         try:
-            job = jobs.create_export_job(program, request.user, source=jobs.CABINET_SOURCE, search=search)
+            job = jobs.create_export_job(
+                program, request.user, source=jobs.CABINET_SOURCE, query=data.validated_data["query"],
+            )
         except jobs.ParticipantExportBusy as error:
             return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
         return Response(jobs.job_payload(job), status=status.HTTP_202_ACCEPTED)

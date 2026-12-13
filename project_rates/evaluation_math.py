@@ -53,12 +53,12 @@ def complete_values(criteria, values):
     )
 
 
-def evaluation_totals(criteria, values_by_user):
+def evaluation_totals(criteria, values_by_user, *, completion=complete_values):
     """Сохраняет порядок округления существующего results_data, включая float totals."""
     numeric_criteria = [c for c in criteria if c.type in ("int", "float")]
     evaluations, totals = {}, {}
     for user_id, values in values_by_user.items():
-        complete = complete_values(criteria, values)
+        complete = completion(criteria, values)
         total = (
             sum(Decimal(values[c.pk]) for c in numeric_criteria)
             if complete and numeric_criteria

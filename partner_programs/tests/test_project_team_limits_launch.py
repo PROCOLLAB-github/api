@@ -8,11 +8,12 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from files.models import UserFile
 from partner_programs.models import PartnerProgram, PartnerProgramProject
 from partner_programs.tests.helpers import create_user, project_apply_payload
 
 
-@override_settings(NEXTGEN_SURFACE_ENABLED=False)
+@override_settings(NEXTGEN_SURFACE_ENABLED=False, PROGRAM_SOLUTIONS_ENABLED=False)
 class ProjectTeamLimitsLaunchTests(TestCase):
     def setUp(self):
         self.manager = create_user(is_active=True, is_staff=True, is_superuser=True)
@@ -35,7 +36,7 @@ class ProjectTeamLimitsLaunchTests(TestCase):
         program = PartnerProgram.objects.get(pk=created.data["id"])
         self.assertIsNone(program.legacy_team_min_size)
         self.assertIsNone(program.legacy_team_max_size)
-        self.assertFalse(program.fields.get(field_type="file").is_required)
+        self.assertTrue(program.fields.get(field_type="file").is_required)
         base = f"/programs/{program.pk}"
         settings = base + "/management/settings/"
         admin_launch = "admin:partner_programs_partnerprogram_launch"
@@ -131,8 +132,16 @@ class ProjectTeamLimitsLaunchTests(TestCase):
             self.assertEqual(enrolled.status_code, 200, enrolled.data)
 
         self.participant.force_authenticate(self.leader)
+        presentation = UserFile.objects.create(
+            user=self.leader,
+            link="https://files.example.test/presentation.pdf",
+            name="Презентация",
+            extension="pdf",
+            mime_type="application/pdf",
+        )
+        field_values = {"case": "Первый кейс", "project_presentation": presentation.link}
         values = [
-            {"field_id": field.pk, "value_text": "Первый кейс" if field.name == "case" else "Проект"}
+            {"field_id": field.pk, "value_text": field_values.get(field.name, "Проект")}
             for field in program.fields.filter(is_required=True)
         ]
         apply = self.participant.post(

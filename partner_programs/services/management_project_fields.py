@@ -11,7 +11,7 @@ from rest_framework import serializers
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramField
 from partner_programs.serializers.program_launch import StrictInput
-from partner_programs.services.program_launch import managed_program
+from partner_programs.services.program_launch import managed_program, require_legacy_project_form
 from partner_programs.services.project_field_definitions import (
     CHOICE_TYPES,
     OPTIONS_TYPES,
@@ -19,7 +19,7 @@ from partner_programs.services.project_field_definitions import (
 )
 
 
-EDITABLE_TYPES = {"text", "textarea", "checkbox", "select"}
+EDITABLE_TYPES = {"text", "textarea", "checkbox", "select", "file", "url"}
 REQUIRED_BY_DEFAULT = True
 UNAVAILABLE_TYPE = "Этот тип пока недоступен для заполнения в кабинете участника."
 
@@ -47,6 +47,7 @@ def field_data(field):
         "label": field.label,
         "field_type": field.field_type,
         "is_required": field.is_required,
+        "is_visible": field.is_visible,
         "help_text": field.help_text or "",
         "options": field.get_options_list(),
         "answers_count": field.answers_count,
@@ -79,8 +80,9 @@ def _options(field_type, options):
 
 
 @transaction.atomic
-def save_project_field(program_id, user, payload, field_id=None):
+def save_project_field(program_id, user, payload, field_id=None, *, is_visible=None):
     program = managed_program(program_id, user, lock=True)
+    require_legacy_project_form(program)
     inputs = ProjectFieldInput(data=payload, partial=field_id is not None)
     inputs.is_valid(raise_exception=True)
     data = inputs.validated_data
@@ -105,6 +107,8 @@ def save_project_field(program_id, user, payload, field_id=None):
         "options" in data and data["options"] != field.get_options_list()
     ):
         field.options = _options(field_type, data.get("options", []))
+    if is_visible is not None:
+        field.is_visible = is_visible
     for key in ("label", "field_type", "is_required", "help_text"):
         if key in data:
             setattr(field, key, data[key])
@@ -119,6 +123,7 @@ def save_project_field(program_id, user, payload, field_id=None):
 @transaction.atomic
 def delete_project_field(program_id, user, field_id):
     program = managed_program(program_id, user, lock=True)
+    require_legacy_project_form(program)
     field = get_object_or_404(project_fields(program).select_for_update(), pk=field_id)
     try:
         validate_project_field_deletion(field)

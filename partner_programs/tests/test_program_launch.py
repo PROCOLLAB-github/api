@@ -16,7 +16,7 @@ from partner_programs.tests.helpers import (
 )
 
 
-@override_settings(NEXTGEN_SURFACE_ENABLED=False)
+@override_settings(NEXTGEN_SURFACE_ENABLED=False, PROGRAM_SOLUTIONS_ENABLED=False)
 class ProgramLaunchTests(TestCase):
     def setUp(self):
         self.manager = create_user(is_active=True)
@@ -101,6 +101,20 @@ class ProgramLaunchTests(TestCase):
             self.client.get(prefix + "/")
             view.assert_not_called()
         self.assertFalse(program.users.exists())
+
+    def test_case_template_uses_link_fields_and_section_defaults(self):
+        program = self.create_draft("case_championship")
+        self.assertEqual(program.project_sections, dict.fromkeys(("partners", "achievements", "vacancies"), False))
+        self.assertEqual(
+            dict((name, (kind, required)) for name, kind, required in
+                 program.fields.values_list("name", "field_type", "is_required")),
+            {
+                "project_description": ("textarea", False),
+                "solution_description": ("textarea", True),
+                "project_presentation": ("file", True),
+                "prototype_url": ("url", False),
+            },
+        )
 
     @patch("partner_programs.services.registration.send_email.delay")
     def test_publish_return_and_republish_preserve_existing_records(self, email):
@@ -260,3 +274,49 @@ class ProgramLaunchTests(TestCase):
         detail = self.public.get(f"/programs/{program.pk}/")
         self.assertEqual(detail.status_code, 200)
         self.assertEqual({key: detail.data[key] for key in branding}, branding)
+
+
+@override_settings(NEXTGEN_SURFACE_ENABLED=False, PROGRAM_SOLUTIONS_ENABLED=True)
+class SolutionLaunchIntegrationTests(TestCase):
+    def test_case_template_updates_launch_without_using_legacy_form(self):
+        manager = create_user(is_active=True)
+        manager.user_permissions.add(Permission.objects.get(codename="add_partnerprogram"))
+        client = APIClient()
+        client.force_authenticate(manager)
+        created = client.post(
+            "/programs/drafts/",
+            {"name": "Проверка заявок", "format": "case_championship", "idempotency_key": str(uuid4())},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual(created.data["solution_storage_mode"], "solution")
+        prefix = f"/programs/{created.data['id']}"
+        self.assertEqual(client.get(prefix + "/").data["solution_storage_mode"], "solution")
+        launch = prefix + "/management/launch/"
+        legacy = prefix + "/management/project-form/"
+        new = prefix + "/management/solution-form/"
+        self.assertIn("cases", {row["code"] for row in client.get(launch).data["blockers"]})
+        self.assertEqual(client.get(legacy).status_code, 409)
+        self.assertEqual(client.get(new).status_code, 200)
+        fields = [
+            {
+                "id": None, "purpose": "case", "type": "select", "label": "Кейс",
+                "help_text": "", "position": 0, "required": True, "options": ["Город"],
+                "validation": {
+                    "min_length": None, "max_length": None, "minimum": None,
+                    "maximum": None, "allowed_extensions": [], "max_file_size_bytes": None,
+                },
+            }
+        ]
+        saved = client.put(new, {
+            "expected_revision": client.get(new).data["form"]["revision"],
+            "template": "case_championship", "fields": fields,
+        }, format="json")
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertNotIn("cases", {row["code"] for row in client.get(launch).data["blockers"]})
+        preview = client.get(prefix + "/management/preview/")
+        self.assertEqual(preview.data["preview_widget"]["storage_mode"], "solution")
+        self.assertIsNone(preview.data["preview_widget"]["participant"]["application"])
+        outsider = APIClient()
+        self.assertEqual(outsider.get(prefix + "/").status_code, 404)
+        self.assertNotEqual(outsider.get(new).status_code, 200)

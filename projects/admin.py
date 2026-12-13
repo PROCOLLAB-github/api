@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.db import transaction
 
 from projects.models import (
     Achievement,
@@ -206,6 +207,18 @@ class ProjectLinkAdmin(admin.ModelAdmin):
 
 @admin.register(Collaborator)
 class CollaboratorAdmin(admin.ModelAdmin):
+    @transaction.atomic
+    def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
+        if request.method == "POST":
+            from projects.team_policy import lock_legacy_solution_programs
+
+            project_id = request.POST.get("project", "")
+            if project_id.isdecimal() and len(project_id) <= 19:
+                number = int(project_id)
+                if 0 < number < 2**63:
+                    lock_legacy_solution_programs(number)
+        return super().changeform_view(request, object_id, form_url, extra_context)
+
     list_display = (
         "id",
         "user",

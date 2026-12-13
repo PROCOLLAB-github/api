@@ -1,0 +1,7 @@
+<input type="hidden" name="revision" value="{{ allocation_preview.revision }}">
+{% for id in allocation_preview.expert_ids %}<input type="hidden" name="expert_id" value="{{ id }}">{% endfor %}
+{% for id in allocation_preview.project_ids %}<input type="hidden" name="allocation_project_id" value="{{ id }}">{% endfor %}
+{% for pool in allocation_preview.case_pools %}
+  <input type="hidden" name="pool_case" value="{% if pool.case_name is None %}without_case{% else %}case:{{ pool.case_name }}{% endif %}">
+  {% for id in pool.expert_ids %}<input type="hidden" name="pool_members_{{ forloop.parentloop.counter0 }}" value="{{ id }}">{% endfor %}
+{% endfor %}

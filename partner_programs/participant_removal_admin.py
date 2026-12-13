@@ -10,8 +10,10 @@ from django.views.decorators.http import require_http_methods
 from rest_framework.exceptions import APIException, ValidationError
 
 from partner_programs.admin_publication import _error_text, _russian_admin
+from partner_programs.models import PartnerProgram
 from partner_programs.services import participant_removal as service
-from partner_programs.services.evaluation_access import is_evaluation_manager
+from partner_programs.services.evaluation_access import is_evaluation_manager, managed_program
+from partner_programs.solution_management_admin import solution_management_url
 
 REMOVAL_URL = "admin:partner_programs_partnerprogramuserprofile_remove_registrations"
 LIST_URL = "admin:partner_programs_partnerprogramuserprofile_changelist"
@@ -80,6 +82,10 @@ class RegistrationRemovalAdminMixin:
                 ids = service.registration_ids([int(value) for value in values])
             except ValueError as exc:
                 raise ValidationError({"detail": "Проверьте выбранные регистрации."}) from exc
+            if PartnerProgram.objects.filter(pk=program_id, solution_storage_mode="solution").exists():
+                program = managed_program(program_id, request.user)
+                action_url = solution_management_url(program, "registration")
+                return redirect(f"{action_url}?{urlencode([('registration', pk) for pk in ids])}")
             if request.method == "POST":
                 try:
                     token = request.POST.get("preview_token", "")

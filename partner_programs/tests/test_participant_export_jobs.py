@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from io import BytesIO
 from unittest.mock import patch
 
@@ -101,6 +101,107 @@ class ParticipantExportJobTests(TestCase):
         self.assertEqual(answers["retired_count"].value, "0")
         self.registration.refresh_from_db()
         self.assertEqual(self.registration.partner_program_data["password"], "hidden-secret-marker")
+
+    def test_filters_match_list_before_pagination_and_persist_for_worker(self):
+        self.registration.registration_region = " Москва "
+        self.registration.save(update_fields=["registration_region"])
+        type(self.participant).objects.filter(pk=self.participant.pk).update(
+            city="Казань", last_activity=datetime.fromisoformat("2026-10-18T21:00:00+00:00"),
+        )
+        same_day = create_user(
+            password=None, city=" Москва ", email="later-participant@example.invalid",
+        )
+        tomorrow = create_user(password=None, region="Москва")
+        no_activity = create_user(password=None)
+        for user, last_activity in (
+            (same_day, "2026-10-19T20:59:59.999999+00:00"),
+            (tomorrow, "2026-10-19T21:00:00+00:00"),
+            (no_activity, None),
+        ):
+            type(user).objects.filter(pk=user.pk).update(
+                last_activity=datetime.fromisoformat(last_activity) if last_activity else None,
+            )
+            create_program_member(self.program, user=user)
+        list_url = reverse("partner_programs:management-participants", args=[self.program.pk])
+        query = {
+            "region_scope": "selected",
+            "region": "Москва",
+            "activity": "period",
+            "activity_from": "2026-10-19",
+            "activity_to": "2026-10-19",
+            "order": "activity_desc",
+            "limit": 1,
+            "offset": 1,
+        }
+        page = self.api.get(list_url, query)
+        self.assertEqual(page.status_code, 200, page.data)
+        self.assertEqual(page.data["count"], 2)
+        self.assertEqual(page.data["total_count"], 5)
+        self.assertEqual(page.data["region_options"], ["Москва"])
+        row = page.data["results"][0]
+        self.assertEqual((row["email"], row["city"], row["region"]), (
+            self.participant.email, "Казань", "Москва",
+        ))
+        self.assertIsNotNone(row["last_activity"])
+        self.assertNotIn("answers", row)
+
+        with patch(DISPATCH_PATH) as dispatch, self.captureOnCommitCallbacks(execute=True):
+            response = self.api.post(self.queue_url(), {"query": query}, format="json")
+            repeated = self.api.post(self.queue_url(), {"query": {**query, "offset": 0}}, format="json")
+            conflict = self.api.post(
+                self.queue_url(), {"query": {**query, "order": "activity_asc"}}, format="json",
+            )
+        self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(repeated.data["id"], response.data["id"])
+        self.assertEqual(conflict.status_code, 409)
+        job = ParticipantExportJob.objects.get(pk=response.data["id"])
+        dispatch.assert_called_once_with(job.pk)
+        self.assertEqual(job.filters, {key: value for key, value in query.items() if key not in ("limit", "offset")})
+        self.assertTrue(jobs.process_export_job(job.pk))
+        download = self.api.get(self.job_url(job, download=True))
+        self.assertEqual(download.status_code, 200)
+        sheet = load_workbook(BytesIO(download.content))["Участники"]
+        self.assertEqual([row[2:4] for row in list(sheet.values)[1:]], [
+            (same_day.email, "Москва"), (self.participant.email, "Москва"),
+        ])
+
+    def test_invalid_filters_rejected_on_list_and_queue(self):
+        list_url = reverse("partner_programs:management-participants", args=[self.program.pk])
+        for query in (
+            {"region_scope": "selected"},
+            {"region": "Москва"},
+            {"activity": "period"},
+            {"activity": "period", "activity_from": "invalid"},
+            {"activity": "period", "activity_from": "2026-10-20", "activity_to": "2026-10-19"},
+            {"activity": "active", "activity_to": "2026-10-19"},
+            {"order": "user__email"},
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.api.get(list_url, query).status_code, 400)
+                self.assertEqual(
+                    self.api.post(self.queue_url(), {"query": query}, format="json").status_code, 400,
+                )
+        self.assertFalse(ParticipantExportJob.objects.exists())
+
+    def test_admin_preview_and_workbook_apply_the_same_filters(self):
+        self.registration.registration_region = "Москва"
+        self.registration.save(update_fields=["registration_region"])
+        client = Client()
+        staff = create_user(password=None, is_staff=True, is_superuser=True, is_active=True)
+        client.force_login(staff)
+        url = reverse("admin:participant_export_page", args=[self.program.pk])
+        query = {"region_scope": "selected", "region": "Москва", "order": "activity_asc"}
+        page = client.get(url, query)
+        self.assertContains(page, self.participant.email)
+        self.assertEqual([row.id for row in page.context["page"]], [self.registration.pk])
+        with patch(DISPATCH_PATH):
+            self.assertRedirects(client.post(url, query), url, fetch_redirect_response=False)
+        job = ParticipantExportJob.objects.get(source=jobs.ADMIN_SOURCE, requested_by=staff)
+        self.assertEqual(job.filters, query)
+        self.assertTrue(jobs.process_export_job(job.pk))
+        job.refresh_from_db()
+        sheet = load_workbook(BytesIO(bytes(job.content))).worksheets[0]
+        self.assertEqual([row[3] for row in list(sheet.values)[1:]], [self.participant.email])
 
     def test_job_is_private_to_owner_and_scope_and_permission_is_rechecked(self):
         job = self.enqueue()

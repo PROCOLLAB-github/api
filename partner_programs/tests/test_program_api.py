@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -26,6 +27,29 @@ class PartnerProgramListAPITests(TestCase):
         program_ids = {item["id"] for item in response.data["results"]}
         self.assertIn(published.id, program_ids)
         self.assertNotIn(draft.id, program_ids)
+
+    def test_catalog_search_filters_before_pagination_and_includes_logo_framing(self):
+        older = create_partner_program(name="Кейс-чемпионат Первый", draft=False)
+        newer = create_partner_program(name="Кейс-чемпионат Второй", draft=False)
+        newer.image_framing = {"logo": {"x": 40, "y": 55, "zoom": 1.5}}
+        newer.save(update_fields=["image_framing"])
+        create_partner_program(name="Кейс-чемпионат Черновик", draft=True)
+        create_partner_program(name="Хакатон", draft=False)
+
+        # Check Cyrillic case folding when the database collation supports it.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT LOWER(%s)", ["КЕЙС"])
+            supports_case_folding = cursor.fetchone()[0] == "кейс"
+        query_text = "КЕЙС-чемпионат" if supports_case_folding else "Кейс-чемпионат"
+        query = {"search": f"  {query_text}  ", "limit": 1}
+        first = self.client.get("/programs/", query)
+        second = self.client.get("/programs/", {**query, "offset": 1})
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.data["count"], 2)
+        self.assertEqual(first.data["results"][0]["id"], newer.id)
+        self.assertEqual(first.data["results"][0]["image_framing"], newer.image_framing)
+        self.assertEqual(second.data["results"][0]["id"], older.id)
 
     def test_participating_filter_returns_active_programs_for_current_user(self):
         user = create_user(prefix="program-list-member")

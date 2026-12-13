@@ -67,6 +67,13 @@ class ProgramGuidesTests(TestCase):
         self.api.force_authenticate(self.peer)
         self.assertEqual(self.api.get(self.endpoint()).data["seen"], [])
 
+    def test_context_guide_is_remembered_without_adding_a_menu_item(self):
+        guide = "participant-empty-v1"
+        response = self.api.post(self.endpoint(), {"guide": guide}, format="json")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data["seen"], [guide])
+        self.assertNotIn(guide, [item["id"] for item in response.data["guides"]])
+
     def test_invalid_guides_and_cross_program_requests_do_not_write(self):
         invalid = self.api.post(self.endpoint(), {"guide": "unknown"}, format="json")
         self.assertEqual(invalid.status_code, 400, invalid.data)

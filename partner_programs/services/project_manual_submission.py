@@ -5,20 +5,17 @@ import json
 import logging
 
 from django.core import signing
-from django.core.exceptions import ValidationError as ModelValidationError
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException
 
-from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramUserProfile
+from partner_programs.project_form_policy import visible_project_fields
 from partner_programs.project_team_policy import team_submission_error
-from partner_programs.serializers.fields import PartnerProgramFieldValueUpdateSerializer
-from partner_programs.services.case_fields import validate_case_value
 from partner_programs.services.program_launch import managed_program
-from partner_programs.services.project_fields import mark_program_link_submitted
+from partner_programs.services.project_fields import mark_program_link_submitted, submission_field_checks
 from projects.models import Collaborator, Project
 
 logger = logging.getLogger(__name__)
@@ -32,33 +29,6 @@ class StaleSubmissionPreview(APIException):
         "Данные проекта изменились или подтверждение устарело. Проверьте проект ещё раз."
     )
     default_code = "stale_project_submission"
-
-
-def _field_checks(fields, values):
-    checks, errors = [], []
-    validator = PartnerProgramFieldValueUpdateSerializer()
-    for field in fields:
-        value = values.get(field.pk)
-        is_case = field.name == PROGRAM_CASE_FIELD_NAME
-        if not (field.is_required or is_case):
-            continue
-        error = ""
-        if is_case:
-            try:
-                validate_case_value(field, value)
-            except ModelValidationError as exc:
-                error = exc.messages[0]
-        elif not (value or "").strip():
-            error = f"Заполните поле «{field.label}»."
-        else:
-            try:
-                validator.validate({"field": field, "value_text": value})
-            except ValidationError:
-                error = f"Проверьте значение поля «{field.label}»."
-        checks.append({"label": field.label, "ready": not error})
-        if error:
-            errors.append(error)
-    return checks, errors
 
 
 def _team_state(program, link, now, *, lock):
@@ -91,12 +61,11 @@ def _team_state(program, link, now, *, lock):
 
 
 def _summary(program, link, *, lock=False):
-    fields = program.fields.order_by("pk")
     if lock:
-        fields = fields.select_for_update()
-    fields = list(fields)
+        list(program.fields.select_for_update().order_by("pk"))
+    fields = list(visible_project_fields(program))
     values = dict(link.field_values.values_list("field_id", "value_text"))
-    checks, field_errors = _field_checks(fields, values)
+    checks, field_errors = submission_field_checks(fields, values)
     now = timezone.now()
     members, team_errors = _team_state(program, link, now, lock=lock)
     deadline = program.get_project_submission_deadline()

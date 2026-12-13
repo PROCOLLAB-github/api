@@ -1,3 +1,5 @@
+from datetime import datetime
+
 from django.contrib.auth.models import Group, Permission
 from django.test import Client, TestCase, override_settings
 from django.urls import reverse
@@ -78,6 +80,40 @@ class ProgramParticipantRegistrationsTests(TestCase):
                 self.assertEqual(result.data["count"], 1)
                 self.assertEqual(result.data["results"][0]["id"], self.registration.pk)
         self.assertEqual(self.api.get(self.list_url(), {"limit": 101}).status_code, 400)
+
+    def test_activity_orders_and_missing_filters_are_stable_across_pages(self):
+        same_activity = datetime.fromisoformat("2026-10-19T15:00:00+00:00")
+        type(self.participant).objects.filter(pk=self.participant.pk).update(
+            region="Москва", last_activity=same_activity,
+        )
+        other = create_user(password=None, city="Казань")
+        type(other).objects.filter(pk=other.pk).update(last_activity=same_activity)
+        tied = create_program_member(self.program, user=other)
+        unvisited = create_program_member(self.program, user=create_user(password=None))
+        creation_order = [self.registration.pk, self.orphan.pk, tied.pk, unvisited.pk]
+        for order, expected in (
+            ("registration", creation_order),
+            ("activity_desc", [self.registration.pk, tied.pk, self.orphan.pk, unvisited.pk]),
+            ("activity_asc", [self.orphan.pk, unvisited.pk, self.registration.pk, tied.pk]),
+        ):
+            with self.subTest(order=order):
+                result = self.api.get(self.list_url(), {"order": order})
+                self.assertEqual([row["id"] for row in result.data["results"]], expected)
+                page = self.api.get(self.list_url(), {"order": order, "limit": 1, "offset": 1})
+                self.assertEqual([row["id"] for row in page.data["results"]], expected[1:2])
+                self.assertEqual(page.data["total_count"], 4)
+
+        active = self.api.get(self.list_url(), {"activity": "active", "order": "activity_desc"})
+        self.assertEqual([row["id"] for row in active.data["results"]], [self.registration.pk, tied.pk])
+        for activity in ("inactive", "never"):
+            result = self.api.get(self.list_url(), {
+                "activity": activity, "order": "activity_asc", "region_scope": "without_region",
+            })
+            self.assertEqual([row["id"] for row in result.data["results"]], [self.orphan.pk, unvisited.pk])
+            self.assertCountEqual(result.data["region_options"], ["Казань", "Москва"])
+            for row in result.data["results"]:
+                self.assertIsNone(row["region"])
+                self.assertIsNone(row["last_activity"])
 
     def test_legacy_labels_values_and_removed_fields_are_preserved(self):
         response = self.api.get(self.answers_url())

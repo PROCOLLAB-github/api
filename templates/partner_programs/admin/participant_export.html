@@ -1,13 +1,60 @@
 {% extends "admin/base_site.html" %}
+{% load tz %}
 
 {% block content %}
   <h2>{{ program.name }}</h2>
-  <form method="post">
-    {% csrf_token %}
+  <form method="get">
     {{ form.as_p }}
-    <input id="participant-export-submit" type="submit" class="default" value="Подготовить Excel"
-      {% if job.status == "queued" %}disabled{% endif %}>
+    <input type="submit" value="Показать участников">
   </form>
+  {% if page is not None %}
+    <form method="post">
+      {% csrf_token %}
+      {% for name, value in applied_filters.items %}
+        <input type="hidden" name="{{ name }}" value="{{ value }}">
+      {% endfor %}
+      <input id="participant-export-submit" type="submit" class="default" value="Подготовить Excel"
+        {% if job.status == "queued" %}disabled{% endif %}>
+    </form>
+    <p>Участников по фильтрам: {{ page.paginator.count }}</p>
+    {% if page.object_list %}
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Участник</th>
+            <th scope="col">Почта</th>
+            <th scope="col">Регион</th>
+            <th scope="col">Дата регистрации (МСК)</th>
+            <th scope="col">Последняя активность (МСК)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% timezone "Europe/Moscow" %}
+            {% for row in page %}
+              <tr>
+                <td><a href="{% url 'admin:partner_programs_partnerprogramuserprofile_change' row.pk %}">{{ row.participant_name }}</a></td>
+                <td>{{ row.user.email|default:"—" }}</td>
+                <td>{{ row.participant_region|default:"—" }}</td>
+                <td>{{ row.datetime_created|date:"d.m.Y H:i" }}</td>
+                <td>{{ row.user.last_activity|date:"d.m.Y H:i"|default:"—" }}</td>
+              </tr>
+            {% endfor %}
+          {% endtimezone %}
+        </tbody>
+      </table>
+      {% if page.has_other_pages %}
+        <p>
+          {% if previous_page_url %}
+            <a href="{{ previous_page_url }}">Предыдущая страница</a>
+          {% endif %}
+          Страница {{ page.number }} из {{ page.paginator.num_pages }}
+          {% if next_page_url %}
+            <a href="{{ next_page_url }}">Следующая страница</a>
+          {% endif %}
+        </p>
+      {% endif %}
+    {% endif %}
+  {% endif %}
 
   {% if job %}
     <p id="participant-export-status" role="status"
@@ -43,7 +90,7 @@
             } catch {
               status.textContent = "Не удалось проверить статус выгрузки. Обновите страницу.";
             }
-            submit.disabled = false;
+            if (submit) submit.disabled = false;
           }
 
           window.setTimeout(poll, 3000);

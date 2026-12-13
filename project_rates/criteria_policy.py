@@ -32,12 +32,13 @@ def revision(program, *, rows=None):
 
 def locked(program):
     from partner_programs.models import EvaluationScore
-    from project_rates.models import ProjectScore
+    from project_rates.models import ProjectScore, SolutionScore
 
     return (
         bool(program.evaluation_criteria_locked_at)
         or ProjectScore.objects.filter(criteria__partner_program=program).exists()
         or EvaluationScore.objects.filter(criterion__partner_program=program).exists()
+        or SolutionScore.objects.filter(criteria__partner_program=program).exists()
     )
 
 

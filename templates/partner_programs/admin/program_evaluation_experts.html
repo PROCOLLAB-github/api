@@ -13,43 +13,119 @@
     <input type="hidden" name="action" value="invite">
     <p><label for="expert-email">Электронная почта</label>
       <input id="expert-email" type="email" name="email" maxlength="254" required></p>
-    {% if workspace.cases %}
-      <p><label for="expert-scope">Кейсы эксперта</label>
-        <select id="expert-scope" name="scope">
-          <option value="all">Все кейсы</option><option value="selected">Выбранные кейсы</option>
-        </select></p>
-      <p><label for="expert-cases">Выбор кейсов</label>
-        <select id="expert-cases" name="case" multiple>
-          {% for case in workspace.cases %}<option value="case:{{ case }}">{{ case }}</option>{% endfor %}
-          <option value="without_case">Без кейса</option>
-        </select></p>
-    {% endif %}
+    {% include "partner_programs/admin/program_evaluation_expert_scope.html" with cases=workspace.cases only %}
     <button class="button" type="submit">Отправить приглашение</button>
   </form>
 
   <h2>Эксперты программы</h2>
+  <form method="get">
+    {% if selected_project %}<input type="hidden" name="project" value="{{ selected_project.id }}">{% endif %}
+    <label for="evaluation-roster-search">Имя или почта</label>
+    <input id="evaluation-roster-search" type="search" name="q" value="{{ roster_filters.q }}" maxlength="200">
+    <label for="evaluation-roster-status">Статус</label>
+    <select id="evaluation-roster-status" name="status">
+      <option value="all">Все статусы</option>
+      {% for value, label in roster_statuses.items %}
+        <option value="{{ value }}"{% if roster_filters.status == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <button class="button" type="submit">Применить фильтры</button>
+    <button class="button" type="submit" name="action" value="export">Скачать Excel</button>
+  </form>
   {% if experts %}
     <table>
-      <thead><tr><th>Эксперт</th><th>Статус</th><th>Оценено / назначено</th><th>Приглашение</th></tr></thead>
+      <thead><tr><th>Выбор</th><th>Эксперт</th><th>Кейсы</th><th>Статус</th><th>Оценено / назначено</th><th>Действия</th></tr></thead>
       <tbody>
         {% for expert in experts %}
           <tr>
+            <td>
+              <input form="evaluation-experts-bulk" type="checkbox"
+                {% if expert.invitation_id %}name="selected_invitation" value="{{ expert.invitation_id }}"
+                {% else %}name="selected_expert" value="{{ expert.id }}"{% endif %}
+                aria-label="Выбрать {{ expert.name|default:expert.email }}">
+            </td>
             <th scope="row">{{ expert.name|default:expert.email }}</th>
+            <td>{% if expert.all_cases %}Все кейсы{% else %}
+              {% for case in expert.case_names %}{{ case|default_if_none:"Без кейса" }}{% if not forloop.last %}, {% endif %}{% empty %}—{% endfor %}
+            {% endif %}</td>
             <td>{{ expert.status_label }}{% if expert.delivery_label %} · {{ expert.delivery_label }}{% endif %}</td>
             <td>{% if expert.status == 'joined' %}{{ expert.completed }} / {{ expert.assigned }}{% else %}—{% endif %}</td>
-            <td>{% if expert.invitation_id %}
+            <td>
+              {% if expert.status == 'joined' %}
+                <a href="?assigned_expert={{ expert.id }}#expert-assigned-projects">Посмотреть назначения</a>
+              {% endif %}
+              <details>
+                <summary>Изменить кейсы</summary>
+                <form method="post">
+                  {% csrf_token %}
+                  <input type="hidden" name="revision" value="{{ workspace.revision }}">
+                  {% if expert.invitation_id %}
+                    <input type="hidden" name="action" value="invitation-cases">
+                    <input type="hidden" name="invitation_id" value="{{ expert.invitation_id }}">
+                  {% else %}
+                    <input type="hidden" name="action" value="expert-cases">
+                    <input type="hidden" name="expert_id" value="{{ expert.id }}">
+                  {% endif %}
+                  {% include "partner_programs/admin/program_evaluation_expert_scope.html" with cases=workspace.cases expert=expert only %}
+                  <button class="button" type="submit">Сохранить кейсы</button>
+                </form>
+              </details>
+              {% if expert.invitation_id %}
               <form method="post">
                 {% csrf_token %}
                 <input type="hidden" name="invitation_id" value="{{ expert.invitation_id }}">
                 <button class="button" type="submit" name="action" value="resend">Отправить повторно</button>
-                {% if expert.status == 'pending' %}<button class="button" type="submit" name="action" value="revoke">Отозвать</button>{% endif %}
+                {% if expert.status != 'revoked' %}<button class="button" type="submit" name="action" value="revoke">Отозвать</button>{% endif %}
               </form>
-            {% else %}—{% endif %}</td>
+            {% endif %}</td>
           </tr>
         {% endfor %}
       </tbody>
     </table>
+    <h3>Действия с выбранными экспертами</h3>
+    <form id="evaluation-experts-bulk" method="post">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ workspace.revision }}">
+      {% include "partner_programs/admin/program_evaluation_expert_scope.html" with cases=workspace.cases only %}
+      <button class="button" type="submit" name="action" value="bulk-cases">Сохранить кейсы выбранных экспертов</button>
+      <p>Для отправки и отзыва выберите только приглашения.</p>
+      <button class="button" type="submit" name="action" value="bulk-resend">Отправить выбранные приглашения повторно</button>
+      <button class="button" type="submit" name="action" value="preview-bulk-revoke">Отозвать выбранные приглашения</button>
+    </form>
+  {% elif workspace.experts %}<p>Эксперты не найдены.</p>
   {% else %}<p>Экспертов и приглашений пока нет.</p>{% endif %}
+
+  {% if bulk_revoke_preview %}
+    <h3>Отозвать выбранные приглашения?</h3>
+    <p>Приглашения станут недействительными.</p>
+    <form method="post">
+      {% csrf_token %}
+      <input type="hidden" name="revision" value="{{ bulk_revoke_preview.revision }}">
+      <ul>
+        {% for invitation in bulk_revoke_preview.invitations %}
+          <li>{{ invitation.email }}
+            <input type="hidden" name="selected_invitation" value="{{ invitation.id }}">
+          </li>
+        {% endfor %}
+      </ul>
+      <button class="button default" type="submit" name="action" value="bulk-revoke">Подтвердить отзыв</button>
+      <a href="?">Отмена</a>
+    </form>
+  {% endif %}
+
+  {% if selected_expert %}
+    <h3 id="expert-assigned-projects">Назначения эксперта {{ selected_expert.name|default:selected_expert.email }}</h3>
+    <ul>
+      {% for entry in expert_projects %}
+        <li><a href="?project={{ entry.project.id }}&amp;assigned_expert={{ selected_expert.id }}">{{ entry.project.name|default:"Проект без названия" }}</a>
+          · {% if entry.assignment.completed %}Оценено{% else %}Ожидается оценка{% endif %}</li>
+      {% empty %}
+        <li>Назначенных проектов пока нет.</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% include "partner_programs/admin/program_evaluation_allocation.html" %}
 
   <h2>Назначить экспертов на проект</h2>
   {% if workspace.projects %}
@@ -78,8 +154,10 @@
               <p>
                 {% if expert.protected %}<input type="hidden" name="expert_id" value="{{ expert.id }}">{% endif %}
                 <label>
-                  <input type="checkbox" name="expert_id" value="{{ expert.id }}"{% if expert.checked %} checked{% endif %}{% if expert.protected %} disabled{% endif %}>
-                  {{ expert.name }}{% if expert.protected %} — оценка сохранена{% endif %}
+                  <input type="checkbox" name="expert_id" value="{{ expert.id }}"{% if expert.checked %} checked{% endif %}{% if expert.protected or expert.unavailable %} disabled{% endif %}>
+                  {{ expert.name }}{% if expert.protected %} · Оценка сохранена{% endif %}
+                  {% if expert.outside_case %} · Другой кейс{% endif %}
+                  {% if expert.own_team %} · В команде проекта{% endif %}
                 </label>
               </p>
             {% endfor %}

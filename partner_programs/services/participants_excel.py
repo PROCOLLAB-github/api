@@ -96,9 +96,8 @@ def _workbook(registrations, *, legacy_program=None, include_answers=True):
             answers = {row["key"]: row["text"] for row in rows}
             values = _legacy_admin_values(registration, labels, answers)
         else:
-            region = ((user.city or "").strip() or (user.region or "").strip()) if user else ""
             values = (
-                number, name, email or "—", region or "—", registration.datetime_created,
+                number, name, email or "—", registration.participant_region or "—", registration.datetime_created,
                 (user.last_activity if user else None) or "—",
             )
         _append_row(participants, values)

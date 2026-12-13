@@ -24,6 +24,48 @@
   {% if case_change_url %}<p><a class="button" href="{{ case_change_url }}">Сменить кейс</a></p>{% endif %}
   {% if manual_submission_url %}<p><a class="button" href="{{ manual_submission_url }}">Сдать проект</a></p>{% endif %}
   {% if detach_url %}<p><a class="button" href="{{ detach_url }}">Отвязать проект от программы</a></p>{% endif %}
+  {% if team %}
+    <h2>Команда проекта</h2>
+    <p>Участников: {{ team.members|length }}</p>
+    <ul>
+      {% for member in team.members %}
+        <li>{{ member.name }} · {{ member.role }} · {{ member.email|default:"Почта не указана" }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  {% if evaluation %}
+    <details>
+      <summary>Детали оценки</summary>
+      {% if not evaluation.submitted and program.is_competitive %}
+        <p>Команда ещё не сдала решение.</p>
+      {% endif %}
+      {% if evaluation.result %}
+        <p>Завершено оценок: {{ evaluation.result.completed }} из {{ evaluation.result.required }}</p>
+        <p>Итоговый балл: {{ evaluation.result.score|default_if_none:"—" }}</p>
+        {% for expert in evaluation.result.experts %}
+          <h3>{{ expert.name }}</h3>
+          <dl>
+            {% for criterion in evaluation.criteria %}
+              <dt>{{ criterion.name }}</dt>
+              {% for value in expert.values %}
+                {% if value.criterion_id == criterion.id %}
+                  <dd>
+                    {% if criterion.type == "bool" and value.value == "True" %}Да
+                    {% elif criterion.type == "bool" and value.value == "False" %}Нет
+                    {% else %}{{ value.value|default_if_none:"—"|linebreaksbr }}{% endif %}
+                  </dd>
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+          </dl>
+        {% empty %}
+          <p>У проекта пока нет оценок.</p>
+        {% endfor %}
+      {% else %}
+        <p>Данные оценки недоступны.</p>
+      {% endif %}
+    </details>
+  {% endif %}
   {% if project_fields %}
     <h2>Поля проекта в программе</h2>
     <dl>
