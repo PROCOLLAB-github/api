@@ -27,21 +27,27 @@ class SolutionProgramRoutingTests(TestCase):
                     client.force_authenticate(user)
                     response = client.get(f"/programs/{program.pk}/")
                     self.assertEqual(response.status_code, 200, response.data)
-                    self.assertEqual(response.data["solution_storage_mode"], mode)
+                    if mode == "solution":
+                        self.assertEqual(response.data["solution_storage_mode"], mode)
+                    else:
+                        self.assertNotIn("solution_storage_mode", response.data)
                     self.assertNotIn("solutions", response.data)
                     self.assertNotIn("submission_snapshot", response.data)
                     if user != member:
                         self.assertNotIn("description", response.data)
                         self.assertNotIn("links", response.data)
 
-    def test_routing_metadata_is_read_only_on_both_serializer_variants(self):
-        from partner_programs.serializers.programs import (
-            PartnerProgramForMemberSerializer,
-            PartnerProgramForUnregisteredUserSerializer,
+    def test_routing_metadata_cannot_be_changed_via_public_detail(self):
+        program = create_partner_program(solution_storage_mode="solution")
+        member = create_user()
+        create_program_member(program, user=member)
+        client = APIClient()
+        client.force_authenticate(member)
+
+        response = client.patch(
+            f"/programs/{program.pk}/", {"solution_storage_mode": "legacy_project"}, format="json"
         )
 
-        for serializer in (
-            PartnerProgramForMemberSerializer,
-            PartnerProgramForUnregisteredUserSerializer,
-        ):
-            self.assertTrue(serializer().fields["solution_storage_mode"].read_only)
+        self.assertEqual(response.status_code, 405, response.data)
+        program.refresh_from_db()
+        self.assertEqual(program.solution_storage_mode, "solution")

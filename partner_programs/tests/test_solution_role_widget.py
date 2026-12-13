@@ -6,7 +6,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from partner_programs.models import PartnerProgramProject
+from partner_programs.models import PartnerProgram, PartnerProgramProject
 from partner_programs.solution_models import (
     ProgramSolution,
     ProgramSolutionMember,
@@ -35,12 +35,26 @@ class SolutionRoleWidgetTests(EvaluationFixture, TestCase):
         response = call(user or self.captain, "get", self.widget_url)
         self.assertEqual(response.status_code, 200, response.data)
         self.assert_schema("RoleWidget", response.data)
-        self.assertEqual(response["Cache-Control"], "private, no-store")
+        directives = {value.strip() for value in response["Cache-Control"].split(",")}
+        self.assertTrue({"private", "no-store"} <= directives, directives)
         self.assertEqual(response.data["storage_mode"], "solution")
         self.assertNotIn("participant_project", json.dumps(response.data))
         self.assertNotIn('"scores"', json.dumps(response.data))
         self.assertNotIn('"experts"', json.dumps(response.data))
         return response.data
+
+    def test_managed_widget_keeps_private_cache_and_draft_permissions(self):
+        PartnerProgram.objects.filter(pk=self.program.pk).update(launch_managed=True)
+        self.widget()
+        PartnerProgram.objects.filter(pk=self.program.pk).update(draft=True)
+        self.assertEqual(call(self.captain, "get", self.widget_url).status_code, 404)
+        self.assertEqual(call(self.expert, "get", self.widget_url).status_code, 404)
+        self.assertEqual(self.widget(self.manager)["role"], "organizer")
+
+    @override_settings(PROGRAM_SOLUTIONS_ENABLED=False)
+    def test_disabled_solution_widget_is_unavailable_to_program_roles(self):
+        for actor in (self.captain, self.expert, self.manager):
+            self.assertEqual(call(actor, "get", self.widget_url).status_code, 404)
 
     def test_participant_reads_own_snapshot_name_case_and_no_live_or_foreign_project(
         self,

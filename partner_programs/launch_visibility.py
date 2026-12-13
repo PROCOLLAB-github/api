@@ -11,7 +11,7 @@ from partner_programs.services.evaluation_access import is_evaluation_manager
 
 def enforce_launch_visibility(request, program, *, allow_news=False):
     if program is None or not (
-        program.launch_managed or program.solution_storage_mode == "solution"
+        program.launch_managed or (program.draft and program.solution_storage_mode == "solution")
     ):
         return
     request._request.private_program_launch = True
@@ -38,7 +38,7 @@ def program_view(view_class, *, program_kwarg="pk", project_link=False, allow_ne
                 # Schema generation checks permissions without a concrete URL.
                 return True
             programs = PartnerProgram.objects.filter(
-                Q(launch_managed=True) | Q(solution_storage_mode="solution")
+                Q(launch_managed=True) | Q(draft=True, solution_storage_mode="solution")
             )
             if project_link:
                 programs = programs.filter(

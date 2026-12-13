@@ -36,8 +36,11 @@ class PartnerProgramListAPITests(TestCase):
         create_partner_program(name="Кейс-чемпионат Черновик", draft=True)
         create_partner_program(name="Хакатон", draft=False)
 
-        # SQLite LIKE ignores case only for ASCII. PostgreSQL also exercises Cyrillic case folding.
-        query_text = "КЕЙС-чемпионат" if connection.vendor == "postgresql" else "Кейс-чемпионат"
+        # Check Cyrillic case folding when the database collation supports it.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT LOWER(%s)", ["КЕЙС"])
+            supports_case_folding = cursor.fetchone()[0] == "кейс"
+        query_text = "КЕЙС-чемпионат" if supports_case_folding else "Кейс-чемпионат"
         query = {"search": f"  {query_text}  ", "limit": 1}
         first = self.client.get("/programs/", query)
         second = self.client.get("/programs/", {**query, "offset": 1})

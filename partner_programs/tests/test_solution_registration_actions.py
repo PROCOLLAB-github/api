@@ -586,7 +586,7 @@ class SolutionRegistrationMigrationTests(RegistrationFixture, TransactionTestCas
         before = self.retained()
         executor = MigrationExecutor(connection)
         leaf = executor.loader.graph.leaf_nodes()
-        old = [("partner_programs", "0037_solution_archive_retention")]
+        old = [("partner_programs", "0047_solution_archive_retention")]
         try:
             executor.migrate(old)
             historical = executor.loader.project_state(old).apps
