@@ -27,7 +27,9 @@ def get_recommended_users(project: Project) -> list[User]:
         all_needed_skills.update(set(vacancy.get_required_skills()))
 
     recommended_users = []
-    for user in User.objects.get_members():
+    from projects.team_policy import actionable_users
+
+    for user in actionable_users(project, User.objects.get_members()):
         if user == project.leader or user.skills_count < 1:
             continue
 

@@ -367,6 +367,26 @@ class SolutionTeamTests(TeamFixture, TestCase):
         with transaction.atomic(), self.assertRaises(SolutionError):
             solution_team.validate_new_member(other, self.captain.pk)
 
+    def test_django_collaborator_form_denies_existing_solution_member(self):
+        from django.urls import reverse
+
+        project = self.legacy_team()
+        admin = create_user(is_staff=True, is_superuser=True)
+        self.client.force_login(admin)
+        url = reverse("admin:projects_collaborator_add")
+        response = self.client.post(url, {
+            "project": project.pk, "user": self.user.pk, "_save": "Сохранить",
+        })
+        self.assertContains(response, "Пользователь уже состоит в другой команде")
+        self.assertFalse(Collaborator.objects.filter(project=project, user=self.user).exists())
+
+        eligible = self.registered()
+        response = self.client.post(url, {
+            "project": project.pk, "user": eligible.pk, "_save": "Сохранить",
+        })
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(Collaborator.objects.filter(project=project, user=eligible).exists())
+
     def test_noncompetitive_finished_and_different_programs_keep_existing_exceptions(
         self,
     ):

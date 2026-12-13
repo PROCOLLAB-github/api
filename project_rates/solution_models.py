@@ -6,7 +6,7 @@ from django.db import models, transaction
 
 from partner_programs.models import PartnerProgram
 from partner_programs.solution_models import ProgramSolution
-from project_rates.validators import ProjectScoreValidator
+from project_rates.evaluation_math import valid_score
 
 
 class SolutionScore(models.Model):
@@ -48,16 +48,10 @@ class SolutionScore(models.Model):
             raise ValidationError({"criteria": "Критерий относится к другой программе."})
         if solution and solution.status != "submitted":
             raise ValidationError({"solution": "Сначала нужно сдать решение."})
-        if criterion:
-            try:
-                ProjectScoreValidator.validate(
-                    criteria_type=criterion.type,
-                    value=self.value,
-                    criteria_min_value=criterion.min_value,
-                    criteria_max_value=criterion.max_value,
-                )
-            except (TypeError, ValueError) as error:
-                raise ValidationError({"value": str(error)}) from error
+        if criterion and not valid_score(criterion, self.value):
+            raise ValidationError(
+                {"value": "Проверьте тип ответа и допустимый диапазон."}
+            )
 
     @transaction.atomic
     def save(self, *args, **kwargs):

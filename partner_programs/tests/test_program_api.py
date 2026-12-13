@@ -1,5 +1,6 @@
 from unittest.mock import patch
 
+from django.db import connection
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -35,7 +36,9 @@ class PartnerProgramListAPITests(TestCase):
         create_partner_program(name="Кейс-чемпионат Черновик", draft=True)
         create_partner_program(name="Хакатон", draft=False)
 
-        query = {"search": "  КЕЙС-чемпионат  ", "limit": 1}
+        # SQLite LIKE ignores case only for ASCII. PostgreSQL also exercises Cyrillic case folding.
+        query_text = "КЕЙС-чемпионат" if connection.vendor == "postgresql" else "Кейс-чемпионат"
+        query = {"search": f"  {query_text}  ", "limit": 1}
         first = self.client.get("/programs/", query)
         second = self.client.get("/programs/", {**query, "offset": 1})
 

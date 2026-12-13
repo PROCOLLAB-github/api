@@ -162,6 +162,10 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             request.user, program
         )
         solution_mode = program.solution_storage_mode == "solution"
+        if solution_mode:
+            from partner_programs.services.publishing import publish_program_if_due
+
+            publish_program_if_due(program)
         current_project_application = None
         if is_user_member and not solution_mode:
             current_project_application = get_current_project_application(
@@ -198,13 +202,14 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             )
         data["is_user_member"] = is_user_member
         data["current_project_application"] = current_project_application
-        data["solution_storage_mode"] = program.solution_storage_mode
         if program.publish_projects_after_finish:
             from partner_programs.published_projects_api import published_projects_available
 
             data["published_projects_available"] = published_projects_available(program)
         if solution_mode:
             from partner_programs.solution_api import context_data
+
+            data["solution_storage_mode"] = program.solution_storage_mode
 
             if request.user.is_authenticated and is_user_member:
                 solution = context_data(program, request.user)

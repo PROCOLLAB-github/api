@@ -1,5 +1,6 @@
 """Program membership and team limits shared by the separate solution flow."""
 
+from django.db.models import Q
 from django.utils import timezone
 
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
@@ -73,14 +74,59 @@ def validate_program_users(
         )
 
 
-def validate_legacy_admission_to_solution_program(project, user_ids):
-    """The caller locks the legacy project before admitting participants."""
-    programs = PartnerProgram.objects.select_for_update().filter(
-        pk__in=project.program_links.values("partner_program_id"),
+def legacy_solution_programs(project_id):
+    return PartnerProgram.objects.filter(
+        program_projects__project_id=project_id,
         solution_storage_mode="solution",
     ).order_by("pk")
+
+
+def lock_legacy_solution_programs(project_id):
+    programs = legacy_solution_programs(project_id)
+    if programs.exists():
+        Project.objects.select_for_update().filter(pk=project_id).first()
+        return list(programs.select_for_update(of=("self",)))
+    return ()
+
+
+def validate_legacy_admission_to_solution_program(project, user_ids, *, lock=True):
+    programs = (
+        lock_legacy_solution_programs(project.pk)
+        if lock
+        else legacy_solution_programs(project.pk)
+    )
     for program in programs:
-        validate_program_users(program, project_id=project.pk, user_ids=user_ids, lock=True)
+        validate_program_users(
+            program, project_id=project.pk, user_ids=user_ids, lock=lock
+        )
+
+
+def actionable_users(project, users):
+    from partner_programs.solution_models import ProgramSolution, ProgramSolutionMember
+
+    programs = list(legacy_solution_programs(project.pk))
+    if not programs:
+        return users
+    for program in programs:
+        users = users.filter(partner_program_profiles__partner_program=program)
+        users = users.exclude(pk=project.leader_id).exclude(
+            pk__in=project.collaborator_set.values("user_id")
+        )
+        if has_active_exclusivity(program):
+            solutions = ProgramSolution.objects.filter(program=program)
+            members = ProgramSolutionMember.objects.filter(solution__in=solutions)
+            other_projects = Project.objects.filter(
+                program_links__partner_program=program
+            ).exclude(pk=project.pk)
+            users = users.exclude(
+                Q(pk__in=solutions.values("captain_id"))
+                | Q(pk__in=members.values("user_id"))
+                | Q(pk__in=other_projects.values("leader_id"))
+                | Q(pk__in=Collaborator.objects.filter(
+                    project__in=other_projects
+                ).values("user_id"))
+            )
+    return users.distinct()
 
 
 def validate_max_size(program, user_ids):
@@ -91,5 +137,6 @@ def validate_max_size(program, user_ids):
     ):
         raise TeamError(
             "team_max_size",
-            f"Максимальный размер команды — {program.legacy_team_max_size}; ожидающие приглашения резервируют места.",
+            f"Максимальный размер команды — {program.legacy_team_max_size}. "
+            "Ожидающие приглашения резервируют места.",
         )

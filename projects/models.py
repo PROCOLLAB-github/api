@@ -8,7 +8,7 @@ from django.core.validators import (
     MaxValueValidator,
     MinValueValidator,
 )
-from django.db import models
+from django.db import models, transaction
 from django.db.models import UniqueConstraint
 
 from files.models import UserFile
@@ -338,6 +338,9 @@ class Collaborator(models.Model):
         только если пользователь — участник этой программы.
         (Проект привязан максимум к одной программе.)
         """
+        super().clean()
+        if not self.project_id or not self.user_id:
+            return
         link = self.project.program_links.select_related("partner_program").first()
         if not link:
             return
@@ -357,7 +360,29 @@ class Collaborator(models.Model):
                 "Пользователь не является участником программы, к которой относится проект."
             )
 
+        from projects.team_errors import TeamError
+        from projects.team_policy import validate_legacy_admission_to_solution_program
+
+        if not self.pk or not type(self).objects.filter(
+            pk=self.pk, project_id=self.project_id, user_id=self.user_id
+        ).exists():
+            try:
+                validate_legacy_admission_to_solution_program(
+                    self.project, [self.user_id], lock=False
+                )
+            except TeamError as error:
+                raise ValidationError(
+                    {"user": ValidationError(
+                        str(error.detail["detail"]), code=error.detail["code"],
+                    )}
+                ) from error
+
+    @transaction.atomic
     def save(self, *args, **kwargs):
+        from projects.team_policy import lock_legacy_solution_programs
+
+        if self.project_id:
+            lock_legacy_solution_programs(self.project_id)
         self.full_clean()
         return super().save(*args, **kwargs)
 

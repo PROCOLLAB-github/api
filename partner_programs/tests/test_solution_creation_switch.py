@@ -464,8 +464,8 @@ class SolutionCreationSwitchMigrationTests(SubmissionFixture, TransactionTestCas
         create_partner_program()
         executor = MigrationExecutor(connection)
         latest = executor.loader.graph.leaf_nodes()
-        before = [("partner_programs", "0033_solution_publication")]
-        after = [("partner_programs", "0034_solution_creation_switch")]
+        before = [("partner_programs", "0043_solution_publication")]
+        after = [("partner_programs", "0044_solution_creation_switch")]
         historical = executor.loader.project_state(after).apps
         historical_program = historical.get_model("partner_programs", "PartnerProgram")
         columns = [

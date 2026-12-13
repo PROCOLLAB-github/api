@@ -510,8 +510,8 @@ class SolutionPublicationConcurrencyTests(PublicationFixture, TransactionTestCas
 @override_settings(PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"])
 class SolutionPublicationMigrationTests(TransactionTestCase):
     def test_existing_solution_remains_private_after_migration(self):
-        before = [("partner_programs", "0032_alter_programsolution_options")]
-        after = [("partner_programs", "0033_solution_publication")]
+        before = [("partner_programs", "0042_alter_programsolution_options")]
+        after = [("partner_programs", "0043_solution_publication")]
         executor = MigrationExecutor(connection)
         latest = executor.loader.graph.leaf_nodes()
         program, captain = (
