@@ -35,6 +35,16 @@ class RemovalConflict(APIException):
     default_code = "stale_registration_removal"
 
 
+def _managed_legacy_program(program_id, actor):
+    program = managed_program(program_id, actor)
+    if program.solution_storage_mode == "solution":
+        raise RemovalConflict(
+            "Удалите регистрацию через список заявок этой программы.",
+            code="solution_mode",
+        )
+    return program
+
+
 def registration_ids(ids):
     if (
         not ids
@@ -211,7 +221,7 @@ def _snapshot(program, profiles, led, team, actor):
 
 
 def preview_removal(program_id, actor, ids):
-    program = managed_program(program_id, actor)
+    program = _managed_legacy_program(program_id, actor)
     profiles = _profiles(program, registration_ids(ids))
     led, team = _links(program, _user_ids(profiles))
     impact, proof, _, _, _ = _snapshot(program, profiles, led, team, actor)
@@ -220,7 +230,7 @@ def preview_removal(program_id, actor, ids):
 
 @transaction.atomic
 def apply_removal(program_id, actor, ids, token):
-    program = managed_program(program_id, actor)
+    program = _managed_legacy_program(program_id, actor)
     ids = registration_ids(ids)
     try:
         proof = signing.loads(token, salt=SIGNING_SALT, max_age=PREVIEW_MAX_AGE)
@@ -242,7 +252,7 @@ def apply_removal(program_id, actor, ids, token):
     related_links = PartnerProgramProject.objects.filter(project_id__in=project_ids)
     programs = set(related_links.values_list("partner_program_id", flat=True)) | {program.pk}
     list(PartnerProgram.objects.filter(pk__in=programs).select_for_update().order_by("pk"))
-    program = managed_program(program_id, actor)
+    program = _managed_legacy_program(program_id, actor)
     list(related_links.select_for_update().order_by("pk").values_list("pk", flat=True))
     profiles = _profiles(program, ids, lock=True)
     led, team = _links(program, _user_ids(profiles))

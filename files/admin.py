@@ -1,11 +1,14 @@
 import reprlib
 
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.forms import ModelForm, FileField
 from django.db.models import QuerySet
 
 from files.service import CDN, SelectelSwiftStorage
 from files.models import UserFile
+from partner_programs.solution_files import used_by_submitted_solution
 
 
 class UserFileForm(ModelForm):
@@ -19,6 +22,7 @@ class UserFileForm(ModelForm):
 @admin.register(UserFile)
 class UserFileAdmin(admin.ModelAdmin):
     form = UserFileForm
+    readonly_fields = ("detected_mime_type",)
     list_display = (
         "short_link",
         "filename",
@@ -72,14 +76,31 @@ class UserFileAdmin(admin.ModelAdmin):
         obj.size = info.size
         obj.extension = info.extension
         obj.mime_type = info.mime_type
+        obj.detected_mime_type = info.detected_mime_type
         super().save_model(request, obj, form, change)
 
+    def get_deleted_objects(self, objs, request):
+        deleted, counts, permissions_needed, protected = super().get_deleted_objects(objs, request)
+        protected.extend(
+            f"{obj} — файл используется в сохранённом решении."
+            for obj in objs if used_by_submitted_solution(obj.pk)
+        )
+        return deleted, counts, permissions_needed, protected
+
+    @transaction.atomic
     def delete_model(self, request, obj):
+        obj = UserFile.objects.select_for_update().get(pk=obj.pk)
+        if used_by_submitted_solution(obj.pk):
+            raise PermissionDenied("Файл используется в сохранённом решении.")
         self.cdn.delete(obj.link)
         obj.delete()
 
+    @transaction.atomic
     def delete_queryset(self, request, queryset):
-        for obj in queryset:
+        rows = list(queryset.select_for_update().order_by("pk"))
+        if any(used_by_submitted_solution(obj.pk) for obj in rows):
+            raise PermissionDenied("Один из файлов используется в сохранённом решении.")
+        for obj in rows:
             self.cdn.delete(obj.link)
         queryset.delete()
 

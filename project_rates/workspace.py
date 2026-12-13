@@ -16,7 +16,7 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
-from partner_programs.models import PartnerProgramProject
+from partner_programs.models import PartnerProgram, PartnerProgramProject
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import managed_program, person_name
 from partner_programs.services.project_assignment_analytics import (
@@ -74,6 +74,10 @@ def assignment_snapshot(program):
 
 def revision(program):
     """Includes team, membership, submission and score changes invalidating a plan."""
+    if program.solution_storage_mode == "solution":
+        from project_rates.solution_assignments import revision as solution_revision
+
+        return solution_revision(program)
     data = [
         program.pk,
         program.required_evaluators,
@@ -120,7 +124,7 @@ def revision(program):
         list(program.fields.filter(name="case").values_list("pk", "options")),
         list(
             program.expert_invitations.order_by("pk").values_list(
-                "pk", "status", "all_cases", "case_names"
+                "pk", "status", "all_cases", "case_names", "token_digest"
             )
         ),
         list(
@@ -221,10 +225,20 @@ def unavailable_projects(links):
     ]
 
 
-def workspace_data(program):
-    assignments = assignment_snapshot(program)
-    counts = Counter(a.expert_id for a in assignments)
-    completed = Counter(a.expert_id for a in assignments if a.is_completed)
+def expert_roster(program, assignments=None):
+    if assignments is None:
+        if program.solution_storage_mode == "solution":
+            from project_rates.solution_allocation import assignment_snapshot as solution_snapshot
+
+            assignments = solution_snapshot(program)
+        else:
+            assignments = assignment_snapshot(program)
+    if program.solution_storage_mode == "solution":
+        counts = Counter(a["expert_id"] for a in assignments)
+        completed = Counter(a["expert_id"] for a in assignments if a["is_completed"])
+    else:
+        counts = Counter(a.expert_id for a in assignments)
+        completed = Counter(a.expert_id for a in assignments if a.is_completed)
     invitations = list(
         program.expert_invitations.exclude(status="accepted").order_by("pk")
     )
@@ -284,6 +298,30 @@ def workspace_data(program):
                 "remaining": None,
             }
         )
+    return rows
+
+
+def workspace_data(program):
+    if program.solution_storage_mode == "solution":
+        from project_rates import solution_allocation
+
+        assignments = solution_allocation.assignment_snapshot(program)
+        counts = solution_allocation.quota_preview(program, target(program))
+        return {
+            "revision": counts["revision"],
+            "required_evaluators": target(program),
+            "managed_evaluation": program.required_evaluators is not None,
+            "submitted_projects": counts["submitted_solutions"],
+            "unavailable_projects": [],
+            "projects_missing_experts": counts["solutions_missing_experts"],
+            "missing_assignments": counts["missing_assignments"],
+            "ready_projects": counts["ready_after"],
+            "experts": expert_roster(program, assignments),
+            "cases": program_cases(program),
+            "projects": [],
+        }
+    assignments = assignment_snapshot(program)
+    rows = expert_roster(program, assignments)
     links = evaluation_links(program)
     eligible_projects = {link.project_id for link in links if not link.project.draft}
     per_project = Counter(a.project_id for a in assignments)
@@ -355,6 +393,7 @@ def distribution_projects(program, assignments=None):
     return [
         {
             "id": link.project_id,
+            "program_link_id": link.pk,
             "name": link.project.name,
             "case_name": link.case_name,
             "leader_id": link.project.leader_id,
@@ -381,10 +420,7 @@ def validated_case_scope(program, data):
     }
 
 
-@transaction.atomic
-def save_project_experts(program_id, user, data):
-    program = managed_program(program_id, user, lock=True)
-    check_revision(program, data["revision"])
+def plan_project_experts(program, data):
     ids, wanted = set(data["project_ids"]), set(data["expert_ids"])
     assignments = assignment_snapshot(program)
     projects = {p["id"]: p for p in distribution_projects(program, assignments)}
@@ -433,8 +469,19 @@ def save_project_experts(program_id, user, data):
         [(a.project_id, a.expert_id) for a in additions],
         [(pid, eid) for (pid, eid), a in existing.items() if a.pk in removals],
     )
+    return additions, removals
+
+
+def write_project_expert_plan(program, additions, removals):
     program.project_expert_assignments.filter(pk__in=removals).delete()
     ProjectExpertAssignment.objects.bulk_create(additions, ignore_conflicts=True)
+
+
+@transaction.atomic
+def save_project_experts(program_id, user, data):
+    program = managed_program(program_id, user, lock=True)
+    check_revision(program, data["revision"])
+    write_project_expert_plan(program, *plan_project_experts(program, data))
     return workspace_data(program)
 
 
@@ -549,8 +596,9 @@ def revoke(program_id, user, invitation_id):
         raise WorkspaceConflict(
             "already_accepted", "Принятое приглашение нельзя отозвать."
         )
-    invitation.status = "revoked"
-    invitation.save(update_fields=["status", "updated_at"])
+    if invitation.status != "revoked":
+        invitation.status = "revoked"
+        invitation.save(update_fields=["status", "updated_at"])
 
 
 def accept_invitation(invitation, user):
@@ -578,8 +626,98 @@ def accept_invitation(invitation, user):
     invitation.save(update_fields=["status", "accepted_by", "updated_at"])
 
 
+def _save_joined_scope(program, expert, scope):
+    ExpertCaseScope.objects.update_or_create(
+        partner_program=program, expert=expert, defaults=scope
+    )
+
+
+def _save_invitation_scope(invitation, scope):
+    invitation.all_cases = scope["all_cases"]
+    invitation.case_names = scope["case_names"]
+    invitation.save(update_fields=["all_cases", "case_names", "updated_at"])
+
+
+def _check_roster_invitation(invitation):
+    if invitation.status == "accepted":
+        raise WorkspaceConflict(
+            "already_accepted", "Приглашение уже принято. Обновите список экспертов."
+        )
+
+
+@transaction.atomic
+def save_case_scope(program_id, user, expert_id, data):
+    program = managed_program(program_id, user, lock=True)
+    check_revision(program, data["revision"])
+    expert = get_object_or_404(program_experts(program.pk), pk=expert_id)
+    _save_joined_scope(program, expert, validated_case_scope(program, data))
+    return workspace_data(program)
+
+
+@transaction.atomic
+def save_invitation_case_scope(program_id, user, invitation_id, data):
+    program = managed_program(program_id, user, lock=True)
+    check_revision(program, data["revision"])
+    invitation = get_object_or_404(program.expert_invitations, pk=invitation_id)
+    _check_roster_invitation(invitation)
+    _save_invitation_scope(invitation, validated_case_scope(program, data))
+    return workspace_data(program)
+
+
+def _bulk_roster_selection(program, data):
+    check_revision(program, data["revision"])
+    expert_ids, invitation_ids = set(data["expert_ids"]), set(data["invitation_ids"])
+    action = data["action"]
+    if not expert_ids and not invitation_ids:
+        raise ValidationError("Выберите экспертов или приглашения.")
+    if action not in ("cases", "resend", "revoke"):
+        raise ValidationError("Выберите действие с экспертами.")
+    if action != "cases" and expert_ids:
+        raise ValidationError("Выберите только приглашения.")
+
+    experts = list(program_experts(program.pk).filter(pk__in=expert_ids).order_by("pk"))
+    invitations = list(
+        program.expert_invitations.filter(pk__in=invitation_ids).order_by("pk")
+    )
+    if len(experts) != len(expert_ids) or len(invitations) != len(invitation_ids):
+        raise ValidationError(
+            "Выбор содержит экспертов другой программы или удалённые записи."
+        )
+    for invitation in invitations:
+        _check_roster_invitation(invitation)
+    return experts, invitations
+
+
+@transaction.atomic
+def preview_bulk_revoke(program_id, user, data):
+    program = managed_program(program_id, user, lock=True)
+    _, invitations = _bulk_roster_selection(program, data)
+    return [{"id": invitation.pk, "email": invitation.email} for invitation in invitations]
+
+
+@transaction.atomic
+def bulk_experts(program_id, user, data):
+    program = managed_program(program_id, user, lock=True)
+    experts, invitations = _bulk_roster_selection(program, data)
+    action = data["action"]
+    if action == "cases":
+        scope = validated_case_scope(program, data)
+        for expert in experts:
+            _save_joined_scope(program, expert, scope)
+        for invitation in invitations:
+            _save_invitation_scope(invitation, scope)
+    else:
+        command = resend if action == "resend" else revoke
+        for invitation in invitations:
+            command(program_id, user, invitation.pk)
+    return workspace_data(program)
+
+
 def my_programs(user):
-    memberships = evaluation_programs(user)
+    from partner_programs.permissions import active_programs
+    from project_rates.solution_allocation import assignment_snapshot as solution_assignments
+
+    memberships = active_programs(evaluation_programs(user))
     programs = list(memberships.order_by("name", "pk"))
     assignments = annotated_assignment_queryset().filter(
         expert__user=user, partner_program_id__in=[p.pk for p in programs]
@@ -591,17 +729,25 @@ def my_programs(user):
         .values("partner_program_id")
         .annotate(assigned=Count("pk"), completed=Count("pk", filter=Q(pk__in=completed)))
     }
+    expert_id = Expert.objects.filter(user=user).values_list("pk", flat=True).first()
     rows = []
     for program in programs:
-        assigned, done = counts.get(program.pk, (0, 0))
+        if program.solution_storage_mode == "solution":
+            solution_rows = [
+                row for row in solution_assignments(program, include_historical=False)
+                if row["expert_id"] == expert_id
+            ]
+            assigned = len(solution_rows)
+            done = sum(row["is_completed"] for row in solution_rows)
+        else:
+            assigned, done = counts.get(program.pk, (0, 0))
         rows.append(
             {
                 **program_card(program),
                 "status": "joined",
-                "storage_mode": "legacy_project",
-                "can_export_rates": user.is_staff
-                or user.is_superuser
-                or program.is_manager(user),
+                "storage_mode": program.solution_storage_mode,
+                "can_export_rates": program.solution_storage_mode == "legacy_project"
+                and (user.is_staff or user.is_superuser or program.is_manager(user)),
                 "assigned": assigned,
                 "completed": done,
                 "remaining": assigned - done,
@@ -610,6 +756,7 @@ def my_programs(user):
     if user.is_active:
         pending = (
             pending_expert_invitations(user.email)
+            .filter(partner_program_id__in=active_programs(PartnerProgram.objects.all()).values("pk"))
             .exclude(partner_program_id__in=memberships.values("pk"))
             .select_related("partner_program")
             .order_by("pk")

@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import URLValidator
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import strip_tags
@@ -84,7 +85,7 @@ def summary(program):
         "name": program.name,
         "draft": program.draft,
         "program_format": program.program_format,
-        "solution_storage_mode": "legacy_project",
+        "solution_storage_mode": program.solution_storage_mode,
         "updated_at": program.datetime_updated,
         "image_address": program.image_address,
         "image_framing": program.image_framing,
@@ -121,6 +122,8 @@ def create_program(user, data):
                 "creation_key_reused", "Этот запрос уже создал другую программу."
             )
         return previous, False
+    competitive = program_format in ("case_championship", "hackathon")
+    use_solutions = competitive and settings.PROGRAM_SOLUTIONS_ENABLED
     program = PartnerProgram.objects.create(
         name=name,
         tag=name[:40],
@@ -131,11 +134,14 @@ def create_program(user, data):
         creation_key=key,
         creation_fingerprint=fingerprint,
         program_format=program_format,
-        is_competitive=program_format in ("case_championship", "hackathon"),
+        is_competitive=competitive,
+        solution_storage_mode="solution" if use_solutions else "legacy_project",
+        solution_template=program_format if use_solutions else None,
+        solution_creation_enabled=use_solutions,
     )
     program.managers.add(actor)
     template = PROJECT_FIELDS.get(program_format)
-    if template:
+    if template and not use_solutions:
         program.project_sections = dict.fromkeys(("partners", "achievements", "vacancies"), False)
         program.save(update_fields=["project_sections"])
         fields = (("project_description", "Описание проекта", "textarea", False), *template)
@@ -200,7 +206,16 @@ def save_settings(pk, user, section, data):
     return program
 
 
+def require_legacy_project_form(program):
+    if program.solution_storage_mode == "solution":
+        raise WorkspaceConflict(
+            "solution_mode",
+            "Настройте кейсы и поля в форме отдельной заявки.",
+        )
+
+
 def _case_options(program):
+    require_legacy_project_form(program)
     field = get_program_case_field(program)
     return field.get_options_list() if field else []
 
@@ -215,6 +230,7 @@ def save_cases(pk, user, data):
     from partner_programs.serializers.program_launch import CasesInput
 
     program = managed_program(pk, user, lock=True)
+    require_legacy_project_form(program)
     form = CasesInput(data=data)
     form.is_valid(raise_exception=True)
     revision_check(program, form.validated_data["expected_updated_at"])
@@ -264,16 +280,37 @@ def _date_problem(program):
     return None
 
 
-def readiness_data(program):
-    field = get_program_case_field(program)
-    cases = field.get_options_list() if field else []
-    case_ready = bool(
-        cases
-        and field.field_type == "select"
-        and field.is_required
-        and field.is_visible
-        and field.show_filter
-    )
+def _launch_cases(program, *, lock=False):
+    if program.solution_storage_mode != "solution":
+        field = get_program_case_field(program, for_update=lock)
+        if not field:
+            return [], False
+        options = field.get_options_list()
+        return options, bool(
+            options
+            and field.field_type == "select"
+            and field.is_required
+            and field.is_visible
+            and field.show_filter
+        )
+
+    fields = program.fields.filter(
+        Q(name=PROGRAM_CASE_FIELD_NAME) | Q(purpose="case")
+    ).order_by("pk")
+    if lock:
+        fields = fields.select_for_update()
+    options = [
+        label
+        for field in fields
+        if field.field_type == "select" and field.is_required
+        for label in field.get_options_list()
+        if isinstance(label, str) and label.strip()
+    ]
+    return options, bool(options)
+
+
+def readiness_data(program, *, lock_cases=False):
+    cases, case_ready = _launch_cases(program, lock=lock_cases)
     page_ready = (
         program.name.strip() and unescape(strip_tags(program.description or "")).strip()
     )
@@ -310,6 +347,7 @@ def readiness_data(program):
     version = [
         registration_config.published_version if registration_config else 0,
         program.draft,
+        program.solution_storage_mode,
         program.datetime_updated,
         cases,
         case_ready,
@@ -360,7 +398,32 @@ def preview_program(pk, user, request):
 
     program = managed_program(pk, user)
     data = PartnerProgramForMemberSerializer(program, context={"request": request}).data
+    solution_details = {}
+    if program.solution_storage_mode == "solution":
+        from partner_programs.solution_api import context_data
+
+        solution = context_data(program, user, preview_participant=True)
+        cases, _ = _launch_cases(program)
+        solution_details = {
+            "solution_action_available": solution["can_create"],
+            "solution_action_blocked_reason": solution["blocked_reason"],
+            "preview_widget": {
+                "program_id": program.pk,
+                "role": "participant",
+                "storage_mode": "solution",
+                "is_competitive": program.is_competitive,
+                "participant": {
+                    "application": None,
+                    "case_provided": bool(cases),
+                    "case_name": None,
+                    "stage": "none" if program.is_competitive else "not_applicable",
+                    "submission_open": program.is_project_submission_open(),
+                },
+            },
+        }
     return {
+        **solution_details,
+        "solution_storage_mode": program.solution_storage_mode,
         **data,
         "preview": True,
         "draft": program.draft,
@@ -385,8 +448,7 @@ def preview_program(pk, user, request):
 @transaction.atomic
 def publish_program(pk, user, revision):
     program = managed_program(pk, user, lock=True)
-    get_program_case_field(program, for_update=True)
-    state = readiness_data(program)
+    state = readiness_data(program, lock_cases=True)
     if not program.draft:
         return state
     if revision != state["revision"]:

@@ -11,7 +11,7 @@ from rest_framework import serializers
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramField
 from partner_programs.serializers.program_launch import StrictInput
-from partner_programs.services.program_launch import managed_program
+from partner_programs.services.program_launch import managed_program, require_legacy_project_form
 from partner_programs.services.project_field_definitions import (
     CHOICE_TYPES,
     OPTIONS_TYPES,
@@ -82,6 +82,7 @@ def _options(field_type, options):
 @transaction.atomic
 def save_project_field(program_id, user, payload, field_id=None, *, is_visible=None):
     program = managed_program(program_id, user, lock=True)
+    require_legacy_project_form(program)
     inputs = ProjectFieldInput(data=payload, partial=field_id is not None)
     inputs.is_valid(raise_exception=True)
     data = inputs.validated_data
@@ -122,6 +123,7 @@ def save_project_field(program_id, user, payload, field_id=None, *, is_visible=N
 @transaction.atomic
 def delete_project_field(program_id, user, field_id):
     program = managed_program(program_id, user, lock=True)
+    require_legacy_project_form(program)
     field = get_object_or_404(project_fields(program).select_for_update(), pk=field_id)
     try:
         validate_project_field_deletion(field)

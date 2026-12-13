@@ -6,6 +6,7 @@ from decouple import config
 
 DEBUG = False
 SECURE_SSL_REDIRECT = False
+PROGRAM_SOLUTIONS_ENABLED = config("PROGRAM_SOLUTIONS_ENABLED", default=True, cast=bool)
 
 DATABASES = {
     "default": {

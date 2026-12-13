@@ -272,3 +272,6 @@ class ExpertInvitation(models.Model):
             )
         ]
         indexes = [models.Index(fields=["email", "status"])]
+
+
+from .solution_models import SolutionScore, SolutionExpertAssignment  # noqa: E402,F401

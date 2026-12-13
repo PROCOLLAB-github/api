@@ -1,0 +1,44 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+  <p><a href="{{ management_url }}">К заявкам программы</a></p>
+  <h2>{{ program.name }}</h2>
+  {% if action == "assignments" %}
+    <form method="get">
+      <label for="assignments-expert">Эксперт</label>
+      <select id="assignments-expert" name="expert" required>
+        <option value="">Выберите эксперта</option>
+        {% for user_expert in experts %}
+          <option value="{{ user_expert.pk }}"{% if user_expert.pk == expert.pk %} selected{% endif %}>{{ user_expert.user.get_full_name|default:user_expert.user.email }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit">Открыть назначения</button>
+    </form>
+  {% endif %}
+  {% if problem %}<p class="errornote">{{ problem }}</p>{% endif %}
+  {% if form %}
+    <form method="post">
+      {% csrf_token %}
+      {{ form.as_p }}
+      {% if preview %}
+        {% if action == "allocation" %}
+          <h3>Будут созданы назначения</h3>
+          <ul>{% for row in preview.assignments %}<li>{{ row.solution_name }} · {{ row.expert_name }}</li>{% endfor %}</ul>
+          {% if preview.shortages %}<p class="errornote">Для {{ preview.shortages|length }} решений не хватает экспертов.</p>{% endif %}
+        {% elif action == "quota" %}
+          <p>Сданных решений: {{ preview.submitted_solutions }}.</p>
+          <p>Требуемое число оценок получат {{ preview.ready_after }} решений. Не хватает назначений: {{ preview.missing_assignments }}.</p>
+        {% elif action == "reminders" %}
+          <p>Получателей: {{ preview.recipient_count }}.</p>
+          <p>{{ preview.preview_text|linebreaksbr }}</p>
+        {% endif %}
+      {% endif %}
+      {% if token %}
+        <input type="hidden" name="token" value="{{ token }}">
+        <button type="submit" class="default" name="stage" value="apply">Подтвердить</button>
+      {% elif action == "quota" and preview %}
+        <button type="submit" class="default" name="stage" value="apply">Сохранить</button>
+      {% endif %}
+      <button type="submit" name="stage" value="preview">{% if action == "assignments" %}Сохранить назначения{% else %}Проверить изменения{% endif %}</button>
+    </form>
+  {% endif %}
+{% endblock %}

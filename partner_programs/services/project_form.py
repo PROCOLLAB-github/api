@@ -18,6 +18,7 @@ from partner_programs.services import management_project_fields as fields_servic
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.program_launch import (
     managed_program,
+    require_legacy_project_form,
     save_cases,
     save_settings,
 )
@@ -57,6 +58,7 @@ class ProjectFormInput(StrictInput):
 
 
 def project_form_data(program):
+    require_legacy_project_form(program)
     fields = [
         {
             **fields_service.field_data(field),
@@ -122,6 +124,7 @@ def project_form_data(program):
 @transaction.atomic
 def save_project_form(program_id, user, payload):
     program = managed_program(program_id, user, lock=True)
+    require_legacy_project_form(program)
     serializer = ProjectFormInput(data=payload)
     serializer.is_valid(raise_exception=True)
     data = serializer.validated_data

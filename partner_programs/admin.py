@@ -13,6 +13,8 @@ from django.utils import timezone
 
 from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
+from partner_programs import solution_admin  # noqa: F401
+from partner_programs.solution_management_admin import solution_management_page
 from partner_programs.admin_certificates import ProgramCertificatesAdminMixin
 from partner_programs.admin_publication import (
     NonCaseFieldAdminForm,
@@ -551,7 +553,9 @@ class PartnerProgramAdmin(
     list_filter = ("city", "participation_format")
 
     date_hierarchy = "datetime_started"
-    readonly_fields = ("datetime_created", "datetime_updated")
+    readonly_fields = (
+        "datetime_created", "datetime_updated", "solution_storage_mode", "solution_creation_enabled"
+    )
     fieldsets = (
         (
             None,
@@ -564,6 +568,8 @@ class PartnerProgramAdmin(
                     "program_format",
                     "publication_status",
                     "is_competitive",
+                    "solution_storage_mode",
+                    "solution_creation_enabled",
                     "projects_availability",
                     "publish_projects_after_finish",
                     "max_project_rates",
@@ -647,7 +653,21 @@ class PartnerProgramAdmin(
 
     def get_urls(self):
         default_urls = super(PartnerProgramAdmin, self).get_urls()
+        solution_admin_view = self.admin_site.admin_view(
+            partial(solution_management_page, admin_site=self.admin_site)
+        )
         custom_urls = [
+            path(
+                "solution-management/<int:program_id>/",
+                solution_admin_view,
+                name="program_solution_management",
+            ),
+            path(
+                "solution-management/<int:program_id>/<str:action>/",
+                solution_admin_view,
+                name="program_solution_management_action",
+            ),
+        ] + [
             path(
                 f"program-evaluation/<int:object_id>/{route}/",
                 self.admin_site.admin_view(partial(view, admin_site=self.admin_site)),

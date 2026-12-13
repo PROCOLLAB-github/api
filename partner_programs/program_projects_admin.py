@@ -8,9 +8,10 @@ from django.db.models import Q
 from django.http import HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
-from django.views.decorators.http import require_safe
+from django.views.decorators.http import require_http_methods, require_safe
 
 from partner_programs.models import PartnerProgram
+from partner_programs.program_projects_bulk_admin import program_projects_bulk_action
 from partner_programs.serializers.project_case_drilldown import (
     EVALUATION_FILTER_CHOICES,
     INVALID_EVALUATION_FILTER,
@@ -125,7 +126,7 @@ def _project_filters(params, program, field):
     )
 
 
-@require_safe
+@require_http_methods(["GET", "HEAD", "POST"])
 def program_projects_page(request, object_id):
     program = _program_for_project_report(request.user, object_id)
     can_export = is_evaluation_manager(request.user, program)
@@ -137,6 +138,16 @@ def program_projects_page(request, object_id):
     results = []
     paging_query = ""
     selection = form.selection() if form.is_valid() else None
+    can_bulk = (
+        can_export and not (program.launch_managed and program.draft)
+        and getattr(program, "solution_storage_mode", "legacy_project") != "solution"
+    )
+    if request.method == "POST":
+        if not can_export:
+            raise PermissionDenied("У вас нет доступа к массовым действиям этой программы.")
+        if selection is None:
+            return HttpResponseBadRequest("Проверьте выбранные фильтры.")
+        return program_projects_bulk_action(request, program, selection)
     if selection is not None:
         rows = case_project_rows(
             program, field=field, selection=selection, include_status=can_export
@@ -154,6 +165,7 @@ def program_projects_page(request, object_id):
         "form": form,
         "cases_configured": bool(form.query_context["case_options"]),
         "can_filter_evaluation": can_export and program.is_competitive,
+        "can_bulk": can_bulk,
         "export_url": reverse("admin:program_projects_export", args=[program.pk])
         if can_export and selection is not None
         else None,

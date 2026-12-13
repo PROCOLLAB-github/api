@@ -16,7 +16,7 @@ from project_rates.project_scoring import project_scoring_blocker
 from projects.models import Collaborator
 
 
-def cabinet_projects(user, query, program_ids):
+def cabinet_projects(user, query, program_ids, *, paginate=True, as_applications=False, project_filters=None):
     own = (
         annotated_assignment_queryset()
         .filter(
@@ -46,6 +46,8 @@ def cabinet_projects(user, query, program_ids):
         selected = selected.filter(partner_program_id=query["program_id"])
     if query.get("q"):
         selected = selected.filter(project__name__icontains=query["q"])
+    if project_filters is not None:
+        selected = selected.filter(project_filters)
     count = selected.count()
     scores = (
         ProjectScore.objects.filter(
@@ -63,6 +65,7 @@ def cabinet_projects(user, query, program_ids):
     )
     selected = selected.annotate(
         cabinet_rated_count=Subquery(scores.values("total")[:1]),
+        cabinet_program_link_id=Subquery(linked.order_by("pk").values("pk")[:1]),
         cabinet_has_scores=Exists(own_scores),
         cabinet_own_team=Exists(
             Collaborator.objects.filter(
@@ -78,7 +81,7 @@ def cabinet_projects(user, query, program_ids):
         "project__name",
         "pk",
     )
-    assignments = list(selected[offset:end])
+    assignments = list(selected[offset:end] if paginate else selected)
     programs = {a.partner_program_id: a.partner_program for a in assignments}
     cases = {}
     for program in programs.values():
@@ -117,6 +120,31 @@ def cabinet_projects(user, query, program_ids):
                 "blocked_reason": reason,
             }
         )
+    if as_applications:
+        link_ids = {row.pk: row.cabinet_program_link_id for row in assignments}
+        rows = [
+            {
+                "application": {
+                    "kind": "legacy_project",
+                    "program_id": row["program_id"],
+                    "project_id": row["project_id"],
+                    "program_link_id": link_ids[row["assignment_id"]],
+                    "name": row["name"],
+                },
+                "assignment_id": row["assignment_id"],
+                "program": {
+                    "id": row["program_id"],
+                    "name": programs[row["program_id"]].name,
+                },
+                "deadline": programs[row["program_id"]].datetime_evaluation_ends.isoformat()
+                if programs[row["program_id"]].datetime_evaluation_ends else None,
+                "case_name": row["case_name"],
+                "is_completed": row["is_completed"],
+                "can_rate": row["can_rate"],
+                "blocked_reason": row["blocked_reason"],
+            }
+            for row in rows
+        ]
     return {
         "count": count,
         "limit": limit,

@@ -22,7 +22,7 @@ from partner_programs.tests.helpers import (
 from project_rates.tests.helpers import create_rate_expert
 
 
-@override_settings(NEXTGEN_SURFACE_ENABLED=False)
+@override_settings(NEXTGEN_SURFACE_ENABLED=False, PROGRAM_SOLUTIONS_ENABLED=False)
 class ProgramLaunchAdminTests(TestCase):
     @classmethod
     def setUpTestData(cls):

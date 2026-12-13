@@ -1,0 +1,74 @@
+{% extends "admin/base_site.html" %}
+
+{% block content %}
+  {% if selected_count %}<p>Выбрано проектов: {{ selected_count }}.</p>{% endif %}
+  {% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+
+  {% if experts %}
+    <form method="post" action="{{ target_url }}">
+      {% csrf_token %}
+      <input type="hidden" name="step" value="preview">
+      <input type="hidden" name="action" value="{{ action }}">
+      <input type="hidden" name="selection" value="{{ selection }}">
+      <fieldset>
+        <legend>Выберите экспертов</legend>
+        {% for expert in experts %}
+          <label><input type="checkbox" name="expert_ids" value="{{ expert.id }}"
+            {% if expert.id in chosen_experts %}checked{% endif %}>
+            {{ expert.name }}{% if expert.email %} · {{ expert.email }}{% endif %}
+          </label><br>
+        {% endfor %}
+      </fieldset>
+      <p><button class="button" type="submit">Проверить назначение</button></p>
+    </form>
+  {% elif action == "assign" and not error %}
+    <p>Для выбранных проектов нет доступных экспертов.</p>
+  {% endif %}
+
+  {% if preview %}
+    {% if action == "submit" %}
+      <p>Готовы к сдаче: {{ preview.ready_count }}. Уже сданы: {{ preview.already_submitted_count }}.</p>
+      {% if preview.after_deadline %}
+        <p>Срок сдачи прошёл. Подтверждение разрешит сдачу после срока.</p>
+      {% endif %}
+      {% for project in preview.items %}
+        {% if project.errors %}
+          <h3>{{ project.name }}</h3>
+          {{ project.errors|unordered_list }}
+        {% endif %}
+      {% endfor %}
+      {% if not preview.can_apply and not preview.ready_count and preview.already_submitted_count == selected_count %}
+        <p>Все выбранные проекты уже сданы.</p>
+      {% endif %}
+    {% else %}
+      <p>Новых назначений: {{ preview.ready_count }}.</p>
+      {% if not preview.can_apply %}<p>Эти эксперты уже назначены на выбранные проекты.</p>{% endif %}
+    {% endif %}
+
+    {% if preview.can_apply %}
+      <form method="post" action="{{ target_url }}">
+        {% csrf_token %}
+        <input type="hidden" name="step" value="apply">
+        <input type="hidden" name="action" value="{{ action }}">
+        <input type="hidden" name="selection" value="{{ selection }}">
+        <input type="hidden" name="expert_selection" value="{{ expert_selection }}">
+        <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
+        <p><button class="button default" type="submit">
+          {% if action == "assign" %}Подтвердить назначение{% else %}Подтвердить сдачу{% endif %}
+        </button></p>
+      </form>
+    {% endif %}
+  {% endif %}
+
+  {% if action == "submit" and error and selection %}
+    <form method="post" action="{{ target_url }}">
+      {% csrf_token %}
+      <input type="hidden" name="step" value="preview">
+      <input type="hidden" name="action" value="{{ action }}">
+      <input type="hidden" name="selection" value="{{ selection }}">
+      <p><button class="button" type="submit">Проверить ещё раз</button></p>
+    </form>
+  {% endif %}
+
+  <p><a href="{{ target_url }}">Вернуться к проектам</a></p>
+{% endblock %}

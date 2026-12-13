@@ -30,6 +30,8 @@ NEXTGEN_SURFACE_ENABLED = config(
     cast=bool,
 )
 
+PROGRAM_SOLUTIONS_ENABLED = config("PROGRAM_SOLUTIONS_ENABLED", default=False, cast=bool)
+
 AUTOPOSTING_ON = config("AUTOPOSTING_ON", default=False, cast=bool)
 
 TELEGRAM_BOT_TOKEN = config("TELEGRAM_BOT_TOKEN", default="", cast=str)

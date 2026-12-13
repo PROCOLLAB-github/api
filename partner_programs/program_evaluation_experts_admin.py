@@ -8,16 +8,19 @@ from rest_framework.exceptions import APIException, PermissionDenied, Validation
 
 from partner_programs.services.evaluation_access import managed_program
 from project_rates import workspace, workspace_allocation
+from project_rates.roster_excel import filter_experts, roster_excel_response
 from project_rates.workspace_views import (
     AllocationApplyWrite,
     AllocationWrite,
+    CaseScopeWrite,
     ExpertInvitationWrite,
+    ExpertRosterQuery,
+    ExpertsBulkWrite,
     ProjectExpertsWrite,
     QuotaPreviewWrite,
     QuotaWrite,
     validated,
 )
-
 
 STATUSES = {
     "joined": "В программе",
@@ -105,7 +108,28 @@ def _quota_preview(request, program):
     )
 
 
+def _roster_bulk_payload(post, action):
+    return validated(
+        ExpertsBulkWrite,
+        {
+            "action": action,
+            "expert_ids": post.getlist("selected_expert"),
+            "invitation_ids": post.getlist("selected_invitation"),
+            **_case_scope_payload(post),
+        },
+    )
+
+
+def _bulk_revoke_preview(request, program):
+    data = _roster_bulk_payload(request.POST, "revoke")
+    return {
+        "revision": data["revision"],
+        "invitations": workspace.preview_bulk_revoke(program.pk, request.user, data),
+    }
+
+
 PREVIEW_ACTIONS = {
+    "preview-bulk-revoke": ("bulk_revoke_preview", _bulk_revoke_preview),
     "preview-allocation": ("allocation_preview", _allocation_preview),
     "preview-quota": ("quota_preview", _quota_preview),
 }
@@ -167,18 +191,32 @@ def _allocation_projects(projects, experts, plan):
     return rows
 
 
+def _case_scope_payload(post, *, include_revision=True):
+    mode = post.get("scope", "all")
+    if mode not in ("all", "selected"):
+        raise ValidationError("Выберите область кейсов.")
+    cases = []
+    for value in post.getlist("case"):
+        if value == "without_case":
+            cases.append(None)
+        elif value.startswith("case:"):
+            cases.append(value[5:])
+        else:
+            raise ValidationError("Выберите кейсы этой программы.")
+    data = {"all_cases": mode == "all", "case_names": cases}
+    if include_revision:
+        data["revision"] = post.get("revision", "")
+    return data
+
+
 def _save_expert_action(request, program):
     action = request.POST.get("action")
     if action == "invite":
-        selected = request.POST.getlist("case")
         data = validated(
             ExpertInvitationWrite,
             {
                 "email": request.POST.get("email", ""),
-                "all_cases": request.POST.get("scope") != "selected",
-                "case_names": [
-                    item[5:] if item.startswith("case:") else None for item in selected
-                ],
+                **_case_scope_payload(request.POST, include_revision=False),
             },
         )
         workspace.invite(
@@ -188,6 +226,27 @@ def _save_expert_action(request, program):
             scope={"all_cases": data["all_cases"], "case_names": data["case_names"]},
         )
         return "Приглашение поставлено в очередь."
+    if action in ("expert-cases", "invitation-cases"):
+        key = "expert_id" if action == "expert-cases" else "invitation_id"
+        row_id = request.POST.get(key, "")
+        if not row_id.isdecimal():
+            raise ValidationError("Выберите эксперта или приглашение.")
+        command = (
+            workspace.save_case_scope
+            if action == "expert-cases"
+            else workspace.save_invitation_case_scope
+        )
+        data = validated(CaseScopeWrite, _case_scope_payload(request.POST))
+        command(program.pk, request.user, int(row_id), data)
+        return "Кейсы эксперта сохранены."
+    if action in ("bulk-cases", "bulk-resend", "bulk-revoke"):
+        data = _roster_bulk_payload(request.POST, action.removeprefix("bulk-"))
+        workspace.bulk_experts(program.pk, request.user, data)
+        return {
+            "bulk-cases": "Кейсы выбранных экспертов сохранены.",
+            "bulk-resend": "Выбранные приглашения переданы на отправку.",
+            "bulk-revoke": "Выбранные приглашения отозваны.",
+        }[action]
     if action == "assign":
         data = validated(
             ProjectExpertsWrite,
@@ -242,6 +301,17 @@ def program_experts_page(request, object_id, *, admin_site=admin.site):
     selection = request.POST.get("project_id", request.GET.get("project", ""))
     status = 200
     previews = {}
+    try:
+        roster_filters = validated(ExpertRosterQuery, request.GET)
+    except ValidationError as error:
+        messages.error(request, _show_api_error(error.detail))
+        roster_filters, status = {"q": "", "status": "all"}, 400
+    if (
+        request.method == "GET"
+        and request.GET.get("action") == "export"
+        and status == 200
+    ):
+        return roster_excel_response(program, roster_filters)
     if request.method == "POST":
         preview = PREVIEW_ACTIONS.get(request.POST.get("action"))
         success = None
@@ -272,20 +342,45 @@ def program_experts_page(request, object_id, *, admin_site=admin.site):
         (item for item in data["projects"] if str(item["id"]) == selection), None
     )
     experts = [row for row in data["experts"] if row["status"] == "joined"]
+    expert_selection = request.GET.get("assigned_expert", "")
+    selected_expert = next(
+        (row for row in experts if str(row["id"]) == expert_selection), None
+    )
+    expert_projects = (
+        [
+            {"project": project, "assignment": assignment}
+            for project in data["projects"]
+            for assignment in project["experts"]
+            if assignment["expert_id"] == selected_expert["id"]
+        ]
+        if selected_expert
+        else []
+    )
     allocation_experts = [row for row in experts if not row["is_organizer"]]
     allocation_preview = previews.get("allocation_preview")
     assigned = (
         {item["expert_id"]: item for item in selected["experts"]} if selected else {}
     )
     if selected:
-        candidates = [
-            {
-                **expert,
-                "checked": expert["id"] in assigned,
-                "protected": assigned.get(expert["id"], {}).get("protected", False),
-            }
-            for expert in experts
-        ]
+        case_name = selected["case_name"]
+        team = {selected["leader_id"], *selected["team_user_ids"]}
+        candidates = []
+        for expert in experts:
+            entry = assigned.get(expert["id"])
+            outside_case = (
+                not expert["all_cases"] and case_name not in expert["case_names"]
+            )
+            own_team = expert["user_id"] in team
+            candidates.append(
+                {
+                    **expert,
+                    "checked": entry is not None,
+                    "protected": entry["protected"] if entry else False,
+                    "outside_case": outside_case,
+                    "own_team": own_team,
+                    "unavailable": entry is None and (own_team or outside_case),
+                }
+            )
         candidates.extend(
             {
                 "id": pk,
@@ -306,6 +401,8 @@ def program_experts_page(request, object_id, *, admin_site=admin.site):
             "title": "Эксперты и назначения",
             "program": program,
             "workspace": data,
+            "roster_filters": roster_filters,
+            "roster_statuses": STATUSES,
             **previews,
             "allocation_experts": allocation_experts,
             "allocation_pools": _pool_forms(
@@ -315,6 +412,8 @@ def program_experts_page(request, object_id, *, admin_site=admin.site):
                 data["projects"], allocation_experts, allocation_preview
             ),
             "selected_project": selected,
+            "selected_expert": selected_expert,
+            "expert_projects": expert_projects,
             "candidates": candidates,
             "experts": [
                 {
@@ -324,7 +423,7 @@ def program_experts_page(request, object_id, *, admin_site=admin.site):
                         row.get("delivery_status"), ""
                     ),
                 }
-                for row in data["experts"]
+                for row in filter_experts(data["experts"], **roster_filters)
             ],
         },
         status=status,

@@ -30,10 +30,20 @@
   {% endif %}
 
   {% if page %}
+    {% if can_bulk and program.is_competitive and results %}
+      <form method="post" id="program-project-bulk">
+        {% csrf_token %}
+        <input type="hidden" name="step" value="start">
+        <label><input type="checkbox" name="select_all" value="1"> Выбрать все проекты по фильтрам</label>
+        <button class="button" type="submit" name="action" value="submit">Сдать проекты</button>
+        <button class="button" type="submit" name="action" value="assign">Назначить экспертов</button>
+      </form>
+    {% endif %}
     <div class="results">
       <table id="result_list">
         <thead>
           <tr>
+            {% if can_bulk and program.is_competitive and results %}<th scope="col">Выбор</th>{% endif %}
             <th scope="col">Проект</th>
             {% if cases_configured %}<th scope="col">Кейс</th>{% endif %}
             {% if program.is_competitive %}<th scope="col">Сдача проекта</th>{% endif %}
@@ -42,6 +52,10 @@
         <tbody>
           {% for row in results %}
             <tr>
+              {% if can_bulk and program.is_competitive %}
+                <td><input type="checkbox" form="program-project-bulk" name="ids"
+                  value="{{ row.program_project_id }}" aria-label="Выбрать проект {{ row.project.name }}"></td>
+              {% endif %}
               <th scope="row">
                 <a href="{% url 'admin:program_project_page' program.pk row.program_project_id %}?{% if paging_query %}{{ paging_query }}&amp;{% endif %}page={{ page.number }}">
                   {{ row.project.name|default:"Проект без названия" }}

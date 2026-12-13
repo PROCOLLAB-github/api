@@ -82,4 +82,5 @@ jobs:
           DEBUG: True
           DJANGO_SETTINGS_MODULE: procollab.settings
           NEXTGEN_SURFACE_ENABLED: True
+          PROGRAM_SOLUTIONS_ENABLED: "True"
           PYTHONUNBUFFERED: 1

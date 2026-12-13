@@ -3,6 +3,7 @@ from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.db.models.fields.json import KeyTextTransform
 from django.shortcuts import get_object_or_404
+from partner_programs.permissions import active_programs
 from django.utils import timezone
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, permissions, status
@@ -99,7 +100,7 @@ class PartnerProgramList(generics.ListCreateAPIView):
         program.managers.add(actor)
 
     def get_queryset(self):
-        base_qs = super().get_queryset().annotate(
+        base_qs = active_programs(super().get_queryset()).annotate(
             published_registration_mode=KeyTextTransform("mode", "registration_config__published")
         )
         participating_flag = self.request.query_params.get("participating")
@@ -141,6 +142,9 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
     serializer_class = PartnerProgramForUnregisteredUserSerializer
 
+    def get_queryset(self):
+        return active_programs(super().get_queryset())
+
     def get(self, request, *args, **kwargs):
         program = self.get_object()
         program_user_profile = None
@@ -157,8 +161,9 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
         can_manage_launch = program.launch_managed and is_evaluation_manager(
             request.user, program
         )
+        solution_mode = program.solution_storage_mode == "solution"
         current_project_application = None
-        if is_user_member:
+        if is_user_member and not solution_mode:
             current_project_application = get_current_project_application(
                 program_id=program.pk,
                 user_id=request.user.pk,
@@ -193,6 +198,18 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             )
         data["is_user_member"] = is_user_member
         data["current_project_application"] = current_project_application
+        data["solution_storage_mode"] = program.solution_storage_mode
+        if program.publish_projects_after_finish:
+            from partner_programs.published_projects_api import published_projects_available
+
+            data["published_projects_available"] = published_projects_available(program)
+        if solution_mode:
+            from partner_programs.solution_api import context_data
+
+            if request.user.is_authenticated and is_user_member:
+                solution = context_data(program, request.user)
+                data["solution_action_available"] = solution["can_create"]
+                data["solution_action_blocked_reason"] = solution["blocked_reason"]
         data["is_user_expert"] = bool(
             request.user.is_authenticated
             and program.experts.filter(user_id=request.user.pk).exists()
