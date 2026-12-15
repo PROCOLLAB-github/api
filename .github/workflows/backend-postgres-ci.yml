@@ -56,6 +56,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -100,6 +102,9 @@ jobs:
 
       - name: Check migration consistency
         run: poetry run python manage.py makemigrations --check --dry-run
+
+      - name: Check API rollback compatibility
+        run: poetry run python scripts/check_postgres_rollback_compatibility.py
 
       - name: Apply migrations
         run: poetry run python manage.py migrate --noinput

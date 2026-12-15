@@ -1,5 +1,6 @@
 from importlib import import_module
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from django.apps import apps
 from django.db import connection
@@ -93,9 +94,20 @@ class ProgramProjectFormTests(TestCase):
         self.assertEqual(self.answer.field_id, self.field.pk)
 
     def test_migration_snapshots_legacy_submitted_form_without_rewriting_answers(self):
-        migration = import_module("partner_programs.migrations.0038_program_project_form")
+        migration = import_module("partner_programs.migrations.0050_backfill_legacy_submitted_forms")
         draft = create_program_project(self.program)
-        migration.snapshot_existing_submissions(apps, SimpleNamespace(connection=connection))
+        another = create_program_project(self.program, submitted=True)
+        existing = create_program_project(self.program, submitted=True)
+        existing_snapshot = {"sections": {"partners": False}, "fields": []}
+        type(existing).objects.filter(pk=existing.pk).update(submitted_form=existing_snapshot)
+        with connection.cursor() as cursor, patch.object(migration, "BATCH_SIZE", 1):
+            schema_editor = SimpleNamespace(connection=connection, execute=cursor.execute)
+            migration.snapshot_existing_submissions(apps, schema_editor)
+            migration.snapshot_existing_submissions(apps, schema_editor)
+        existing.refresh_from_db()
+        another.refresh_from_db()
+        self.assertIsNotNone(another.submitted_form)
+        self.assertEqual(existing.submitted_form, existing_snapshot)
 
         self.link.refresh_from_db()
         draft.refresh_from_db()
@@ -105,6 +117,22 @@ class ProgramProjectFormTests(TestCase):
         self.assertEqual(rows[self.case.pk]["options"], ["Выбранный кейс", "Свободный кейс"])
         self.assertFalse(rows[self.field.pk]["is_required"])
         self.assert_answers_preserved()
+
+    def test_separate_field_edit_keeps_form_for_project_submitted_by_old_api(self):
+        old_label = self.field.label
+        self.assertIsNone(self.link.submitted_form)
+        result = self.api.patch(
+            reverse(
+                "partner_programs:management-project-field",
+                args=[self.program.pk, self.field.pk],
+            ),
+            {"label": "Изменённое поле"},
+            format="json",
+        )
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assert_answers_preserved()
+        field = next(row for row in self.link.submitted_form["fields"] if row["id"] == self.field.pk)
+        self.assertEqual(field["label"], old_label)
 
     def test_roundtrip_preserves_used_cases_answers_and_submission(self):
         state = self.snapshot()

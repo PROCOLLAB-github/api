@@ -228,6 +228,7 @@ def case_settings(pk, user):
 @transaction.atomic
 def save_cases(pk, user, data):
     from partner_programs.serializers.program_launch import CasesInput
+    from partner_programs.services.project_fields import preserve_legacy_submitted_forms
 
     program = managed_program(pk, user, lock=True)
     require_legacy_project_form(program)
@@ -235,6 +236,7 @@ def save_cases(pk, user, data):
     form.is_valid(raise_exception=True)
     revision_check(program, form.validated_data["expected_updated_at"])
     options = form.validated_data["options"]
+    preserve_legacy_submitted_forms(program)
     field = get_program_case_field(program, for_update=True)
     try:
         if options:

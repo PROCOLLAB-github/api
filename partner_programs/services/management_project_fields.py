@@ -12,6 +12,7 @@ from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramField
 from partner_programs.serializers.program_launch import StrictInput
 from partner_programs.services.program_launch import managed_program, require_legacy_project_form
+from partner_programs.services.project_fields import preserve_legacy_submitted_forms
 from partner_programs.services.project_field_definitions import (
     CHOICE_TYPES,
     OPTIONS_TYPES,
@@ -86,6 +87,7 @@ def save_project_field(program_id, user, payload, field_id=None, *, is_visible=N
     inputs = ProjectFieldInput(data=payload, partial=field_id is not None)
     inputs.is_valid(raise_exception=True)
     data = inputs.validated_data
+    preserve_legacy_submitted_forms(program)
     field = (
         get_object_or_404(project_fields(program).select_for_update(), pk=field_id)
         if field_id is not None
@@ -124,6 +126,7 @@ def save_project_field(program_id, user, payload, field_id=None, *, is_visible=N
 def delete_project_field(program_id, user, field_id):
     program = managed_program(program_id, user, lock=True)
     require_legacy_project_form(program)
+    preserve_legacy_submitted_forms(program)
     field = get_object_or_404(project_fields(program).select_for_update(), pk=field_id)
     try:
         validate_project_field_deletion(field)

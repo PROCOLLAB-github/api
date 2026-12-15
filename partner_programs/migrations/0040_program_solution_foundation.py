@@ -4,6 +4,8 @@ from django.conf import settings
 from django.db import migrations, models
 import django.db.models.deletion
 
+from core.migration_operations import PostgreSQLRunSQL
+
 
 class Migration(migrations.Migration):
 
@@ -13,6 +15,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
+        PostgreSQLRunSQL("SET LOCAL lock_timeout = '5s';", migrations.RunSQL.noop),
         migrations.CreateModel(
             name='ProgramSolution',
             fields=[
@@ -59,6 +62,23 @@ class Migration(migrations.Migration):
             model_name='partnerprogramfield',
             name='field_type',
             field=models.CharField(choices=[('text', 'Однострочный текст'), ('textarea', 'Многострочный текст'), ('checkbox', 'Чекбокс'), ('select', 'Выпадающий список'), ('radio', 'Радио-кнопка'), ('file', 'Файл'), ('url', 'Ссылка'), ('number', 'Число')], max_length=20),
+        ),
+        PostgreSQLRunSQL(
+            [
+                "ALTER TABLE partner_programs_partnerprogram "
+                "ALTER COLUMN solution_storage_mode SET DEFAULT 'legacy_project';",
+                "ALTER TABLE partner_programs_partnerprogramfield "
+                "ALTER COLUMN position SET DEFAULT 0, "
+                "ALTER COLUMN purpose SET DEFAULT 'other', "
+                "ALTER COLUMN validation SET DEFAULT '{}'::jsonb;",
+            ],
+            [
+                "ALTER TABLE partner_programs_partnerprogram ALTER COLUMN solution_storage_mode DROP DEFAULT;",
+                "ALTER TABLE partner_programs_partnerprogramfield "
+                "ALTER COLUMN position DROP DEFAULT, "
+                "ALTER COLUMN purpose DROP DEFAULT, "
+                "ALTER COLUMN validation DROP DEFAULT;",
+            ],
         ),
         migrations.CreateModel(
             name='SolutionInvitation',
