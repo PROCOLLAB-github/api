@@ -49,9 +49,12 @@ class ParticipantExportJobTests(TestCase):
     def queue_url(self, program=None):
         return reverse("partner_programs:participant-export-jobs", args=[(program or self.program).pk])
 
+    def selection_url(self):
+        return reverse("partner_programs:participant-export-selection-jobs", args=[self.program.pk])
+
     def job_url(self, job, *, download=False):
         name = "participant-export-download" if download else "participant-export-job"
-        return reverse(f"partner_programs:{name}", args=[self.program.pk, job.pk])
+        return reverse("partner_programs:" + name, args=[self.program.pk, job.pk])
 
     def enqueue(self, search=""):
         with patch(DISPATCH_PATH) as dispatch, self.captureOnCommitCallbacks(execute=True):
@@ -101,6 +104,47 @@ class ParticipantExportJobTests(TestCase):
         self.assertEqual(answers["retired_count"].value, "0")
         self.registration.refresh_from_db()
         self.assertEqual(self.registration.partner_program_data["password"], "hidden-secret-marker")
+
+    def test_selected_export_intersects_filters_and_ignores_foreign_ids(self):
+        registrations = type(self.registration).objects
+        foreign_registration = registrations.get(partner_program=self.foreign)
+        other_registration = registrations.filter(partner_program=self.program).exclude(
+            pk=self.registration.pk
+        ).get()
+        for selection in (
+            {"selected_participant_ids": [self.registration.pk, foreign_registration.pk]},
+            {"excluded_participant_ids": [
+                other_registration.pk,
+            ]},
+        ):
+            with self.subTest(selection=selection), patch(DISPATCH_PATH):
+                response = self.api.post(
+                    self.selection_url(), {"query": {}, **selection}, format="json"
+                )
+                self.assertEqual(response.status_code, 202, response.data)
+                job = ParticipantExportJob.objects.get(pk=response.data["id"])
+                # The pre-release filter parser rejects this envelope on rollback.
+                self.assertFalse(jobs.ParticipantFilters(data=job.filters).is_valid())
+                self.assertTrue(jobs.process_export_job(job.pk))
+                download = self.api.get(self.job_url(job, download=True))
+                book = load_workbook(BytesIO(download.content))
+                self.assertEqual(book["Участники"].max_row, 2)
+                self.assertEqual(book["Участники"]["C2"].value, self.participant.email)
+
+    def test_empty_or_mixed_scope_does_not_fall_back_to_full_export(self):
+        for selection in (
+            {"selected_participant_ids": []},
+            {"selected_participant_ids": [1], "excluded_participant_ids": [2]},
+        ):
+            response = self.api.post(
+                self.selection_url(), {"query": {}, **selection}, format="json"
+            )
+            self.assertEqual(response.status_code, 400, response.data)
+        wrong_route = self.api.post(
+            self.queue_url(), {"query": {}, "selected_participant_ids": [1]}, format="json"
+        )
+        self.assertEqual(wrong_route.status_code, 400, wrong_route.data)
+        self.assertFalse(ParticipantExportJob.objects.exists())
 
     def test_filters_match_list_before_pagination_and_persist_for_worker(self):
         self.registration.registration_region = " Москва "
@@ -198,6 +242,27 @@ class ParticipantExportJobTests(TestCase):
             self.assertRedirects(client.post(url, query), url, fetch_redirect_response=False)
         job = ParticipantExportJob.objects.get(source=jobs.ADMIN_SOURCE, requested_by=staff)
         self.assertEqual(job.filters, query)
+        self.assertTrue(jobs.process_export_job(job.pk))
+        job.refresh_from_db()
+        sheet = load_workbook(BytesIO(bytes(job.content))).worksheets[0]
+        self.assertEqual([row[3] for row in list(sheet.values)[1:]], [self.participant.email])
+
+    def test_admin_can_export_selected_participants(self):
+        client = Client()
+        staff = create_user(password=None, is_staff=True, is_superuser=True, is_active=True)
+        client.force_login(staff)
+        url = reverse("admin:participant_export_page", args=[self.program.pk])
+        self.assertContains(client.get(url), "Выгрузить выбранных")
+        selection_url = reverse("admin:participant_export_selection_page", args=[self.program.pk])
+        invalid = client.post(selection_url, {"export_mode": "selected"})
+        self.assertContains(invalid, "Выберите участников для выгрузки")
+        self.assertFalse(ParticipantExportJob.objects.exists())
+        with patch(DISPATCH_PATH):
+            response = client.post(selection_url, {
+                "export_mode": "selected", "participant_id": [self.registration.pk],
+            })
+        self.assertRedirects(response, url, fetch_redirect_response=False)
+        job = ParticipantExportJob.objects.get(source=jobs.ADMIN_SOURCE, requested_by=staff)
         self.assertTrue(jobs.process_export_job(job.pk))
         job.refresh_from_db()
         sheet = load_workbook(BytesIO(bytes(job.content))).worksheets[0]

@@ -262,6 +262,8 @@ def save_cases(pk, user, data):
 def _registration_problem(program):
     if native_published(program):
         return None
+    if not program.registration_link:
+        return "Выберите способ регистрации и сохраните анкету."
     try:
         URLValidator(schemes=("http", "https"))(program.registration_link)
         if not urlsplit(program.registration_link).hostname:
@@ -272,6 +274,12 @@ def _registration_problem(program):
 
 
 def _date_problem(program):
+    if None in (
+        program.datetime_started,
+        program.datetime_finished,
+        program.datetime_registration_ends,
+    ):
+        return "Укажите начало, окончание программы и окончание регистрации."
     errors = program_date_errors(
         {field: getattr(program, field) for field in DATE_FIELDS}, require_complete=True
     )
@@ -321,7 +329,7 @@ def readiness_data(program, *, lock_cases=False):
             "page",
             "Страница программы",
             "basic",
-            None if page_ready else "Заполните название и описание.",
+            None if page_ready else "Заполните название и описание программы.",
             "Название и описание сохранены.",
         ),
         ("dates", "Сроки", "dates", _date_problem(program), "Сроки сохранены."),
@@ -341,7 +349,7 @@ def readiness_data(program, *, lock_cases=False):
                 "cases",
                 "Кейсы программы",
                 "project-form",
-                None if case_ready else "Добавьте хотя бы один кейс.",
+                None if case_ready else "Добавьте и сохраните хотя бы один кейс.",
                 "Кейсы сохранены.",
             )
         )
@@ -400,31 +408,35 @@ def preview_program(pk, user, request):
 
     program = managed_program(pk, user)
     data = PartnerProgramForMemberSerializer(program, context={"request": request}).data
-    solution_details = {}
+    cases, _ = _launch_cases(program)
+    participant = {
+        "case_provided": bool(cases),
+        "case_name": None,
+        "stage": "none" if program.is_competitive else "not_applicable",
+        "submission_open": program.is_project_submission_open(),
+    }
+    preview_details = {
+        "preview_widget": {
+            "program_id": program.pk,
+            "role": "participant",
+            "storage_mode": program.solution_storage_mode,
+            "is_competitive": program.is_competitive,
+            "participant": participant,
+        },
+    }
     if program.solution_storage_mode == "solution":
         from partner_programs.solution_api import context_data
 
         solution = context_data(program, user, preview_participant=True)
-        cases, _ = _launch_cases(program)
-        solution_details = {
-            "solution_action_available": solution["can_create"],
-            "solution_action_blocked_reason": solution["blocked_reason"],
-            "preview_widget": {
-                "program_id": program.pk,
-                "role": "participant",
-                "storage_mode": "solution",
-                "is_competitive": program.is_competitive,
-                "participant": {
-                    "application": None,
-                    "case_provided": bool(cases),
-                    "case_name": None,
-                    "stage": "none" if program.is_competitive else "not_applicable",
-                    "submission_open": program.is_project_submission_open(),
-                },
-            },
-        }
+        participant["application"] = None
+        preview_details.update(
+            solution_action_available=solution["can_create"],
+            solution_action_blocked_reason=solution["blocked_reason"],
+        )
+    else:
+        participant["participant_project"] = None
     return {
-        **solution_details,
+        **preview_details,
         "solution_storage_mode": program.solution_storage_mode,
         **data,
         "preview": True,

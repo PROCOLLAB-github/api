@@ -440,6 +440,11 @@ urlpatterns = [
         name="participant-export-jobs",
     ),
     path(
+        "<int:program_id>/management/participants/export-selection-jobs/",
+        ParticipantExportJobsView.as_view(selection_required=True),
+        name="participant-export-selection-jobs",
+    ),
+    path(
         "<int:program_id>/management/participants/export-jobs/<uuid:job_id>/",
         ParticipantExportJobView.as_view(),
         name="participant-export-job",

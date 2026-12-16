@@ -82,3 +82,25 @@ class ParticipantFilters(serializers.Serializer):
 
 class ParticipantListQuery(ParticipantFilters, ProjectAnalyticsAttentionQuerySerializer):
     pass
+
+
+class ParticipantExportSelection(serializers.Serializer):
+    selected_participant_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+        required=False,
+        allow_empty=False,
+        max_length=10000,
+    )
+    excluded_participant_ids = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=2**63 - 1),
+        required=False,
+        allow_empty=False,
+        max_length=10000,
+    )
+
+    def validate(self, attrs):
+        if len(attrs) > 1:
+            raise serializers.ValidationError(
+                "Укажите выбранных участников или исключения."
+            )
+        return {key: sorted(set(ids)) for key, ids in attrs.items()}

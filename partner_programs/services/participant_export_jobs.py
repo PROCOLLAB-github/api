@@ -84,7 +84,7 @@ def _job_scope(program, user, source):
 
 
 @transaction.atomic
-def create_export_job(program, user, *, source, query):
+def create_export_job(program, user, *, source, query, selection=None):
     search = query["search"]
     # Only persist filters that affect row selection or order. Pagination never affects Excel.
     filters = ParticipantFilters(instance=query).data
@@ -92,6 +92,9 @@ def create_export_job(program, user, *, source, query):
     for key in ("region_scope", "activity"):
         if filters.get(key) == "all":
             del filters[key]
+    if selection:
+        # An older worker must fail validation instead of exporting unselected rows.
+        filters = {"order": "participant_selection", "query": filters, "selection": selection}
     # Keep creation idempotent for repeated clicks, including in separate tabs.
     PartnerProgram.objects.select_for_update().only("id").get(pk=program.pk)
     now = timezone.now()
@@ -139,13 +142,25 @@ def export_download_response(job):
     return response
 
 
+def saved_query(job):
+    if job.filters.get("order") == "participant_selection":
+        return job.filters["query"]
+    return job.filters
+
+
 def _render(job):
     program = get_export_program(job.requested_by, job.program_id, job.source)
-    filters = ParticipantFilters(data=job.filters)
+    filters = ParticipantFilters(data=saved_query(job))
     filters.is_valid(raise_exception=True)
     rows = participant_export_rows(
         program.pk, job.search, source=job.source, filters=filters.validated_data,
     )
+    if job.filters.get("order") == "participant_selection":
+        selection = job.filters["selection"]
+        if "selected_participant_ids" in selection:
+            rows = rows.filter(pk__in=selection["selected_participant_ids"])
+        else:
+            rows = rows.exclude(pk__in=selection["excluded_participant_ids"])
     if job.source == ADMIN_SOURCE:
         filename = f"{program.name} {timezone.now().strftime('%d-%m-%Y %H:%M:%S')}"
         return export_admin_participant_workbook(program, rows), filename
