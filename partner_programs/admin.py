@@ -726,6 +726,12 @@ class PartnerProgramAdmin(
                 name="participant_export_page",
             ),
             path(
+                "participant-export-selection/<int:object_id>/",
+                self.admin_site.admin_view(participant_export_page),
+                {"selection_required": True},
+                name="participant_export_selection_page",
+            ),
+            path(
                 "participant-export/<int:object_id>/<uuid:job_id>/",
                 self.admin_site.admin_view(participant_export_status),
                 name="participant_export_status",

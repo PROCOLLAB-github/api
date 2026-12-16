@@ -98,6 +98,10 @@ class ProgramLaunchTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.data["preview"])
             self.assertFalse(response.data["is_user_manager"])
+            preview_widget = response.data["preview_widget"]
+            self.assertEqual(preview_widget["storage_mode"], "legacy_project")
+            self.assertEqual(preview_widget["role"], "participant")
+            self.assertIsNone(preview_widget["participant"]["participant_project"])
             self.client.get(prefix + "/")
             view.assert_not_called()
         self.assertFalse(program.users.exists())

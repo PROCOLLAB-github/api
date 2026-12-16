@@ -8,19 +8,29 @@
     <input type="submit" value="Показать участников">
   </form>
   {% if page is not None %}
-    <form method="post">
+    <form id="participant-export-form" method="post"
+      action="{% url 'admin:participant_export_page' program.pk %}">
       {% csrf_token %}
       {% for name, value in applied_filters.items %}
         <input type="hidden" name="{{ name }}" value="{{ value }}">
       {% endfor %}
-      <input id="participant-export-submit" type="submit" class="default" value="Подготовить Excel"
-        {% if job.status == "queued" %}disabled{% endif %}>
+      <button id="participant-export-submit" type="submit" class="default" data-export-submit
+        {% if job.status == "queued" %}disabled{% endif %}>Подготовить Excel</button>
+      {% if page.object_list %}
+        <button type="submit" name="export_mode" value="selected" data-export-submit
+          formaction="{% url 'admin:participant_export_selection_page' program.pk %}"
+          {% if job.status == "queued" %}disabled{% endif %}>Выгрузить выбранных</button>
+        <button type="submit" name="export_mode" value="excluded" data-export-submit
+          formaction="{% url 'admin:participant_export_selection_page' program.pk %}"
+          {% if job.status == "queued" %}disabled{% endif %}>Выгрузить без выбранных</button>
+      {% endif %}
     </form>
     <p>Участников по фильтрам: {{ page.paginator.count }}</p>
     {% if page.object_list %}
       <table>
         <thead>
           <tr>
+            <th scope="col">Выбор</th>
             <th scope="col">Участник</th>
             <th scope="col">Почта</th>
             <th scope="col">Регион</th>
@@ -32,6 +42,8 @@
           {% timezone "Europe/Moscow" %}
             {% for row in page %}
               <tr>
+                <td><input type="checkbox" name="participant_id" value="{{ row.pk }}"
+                  form="participant-export-form" aria-label="Выбрать участника {{ row.participant_name }}"></td>
                 <td><a href="{% url 'admin:partner_programs_partnerprogramuserprofile_change' row.pk %}">{{ row.participant_name }}</a></td>
                 <td>{{ row.user.email|default:"—" }}</td>
                 <td>{{ row.participant_region|default:"—" }}</td>
@@ -71,7 +83,7 @@
       <script>
         (() => {
           const status = document.getElementById("participant-export-status");
-          const submit = document.getElementById("participant-export-submit");
+          const submit = document.querySelectorAll("[data-export-submit]");
           const download = document.getElementById("participant-export-download");
           const refresh = document.getElementById("participant-export-refresh");
 
@@ -90,7 +102,7 @@
             } catch {
               status.textContent = "Не удалось проверить статус выгрузки. Обновите страницу.";
             }
-            if (submit) submit.disabled = false;
+            submit.forEach(button => { button.disabled = false; });
           }
 
           window.setTimeout(poll, 3000);

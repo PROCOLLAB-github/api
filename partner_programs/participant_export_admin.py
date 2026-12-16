@@ -10,6 +10,7 @@ from partner_programs.serializers.participants import (
     CHOICE_ERRORS,
     PARTICIPANT_ORDERS,
     REGION_SCOPES,
+    ParticipantExportSelection,
     ParticipantFilters,
 )
 from partner_programs.services import participant_export_jobs as jobs
@@ -80,7 +81,7 @@ def _admin_job_context(job):
 
 
 @require_http_methods(["GET", "HEAD", "POST"])
-def participant_export_page(request, object_id):
+def participant_export_page(request, object_id, *, selection_required=False):
     program = jobs.get_export_program(request.user, object_id, jobs.ADMIN_SOURCE)
     job = jobs.latest_export_job(program, request.user, source=jobs.ADMIN_SOURCE)
     rows = with_participant_region(
@@ -90,7 +91,7 @@ def participant_export_page(request, object_id):
         "user__patronymic", "user__email", "user__last_activity",
     )
     regions = participant_region_options(rows)
-    initial = {"search": job.search, **job.filters} if job else {}
+    initial = {"search": job.search, **jobs.saved_query(job)} if job else {}
     form = ParticipantExportForm(
         request.POST if request.method == "POST" else (
             request.GET if set(request.GET) - {"page"} else initial
@@ -102,14 +103,29 @@ def participant_export_page(request, object_id):
     previous_page_url = next_page_url = None
     if form.is_valid():
         if request.method == "POST":
-            try:
-                jobs.create_export_job(
-                    program, request.user, source=jobs.ADMIN_SOURCE, query=form.cleaned_data,
-                )
-            except jobs.ParticipantExportBusy as error:
-                form.add_error(None, str(error))
+            mode = request.POST.get("export_mode")
+            selection_key = {
+                "selected": "selected_participant_ids",
+                "excluded": "excluded_participant_ids",
+            }.get(mode)
+            selection = ParticipantExportSelection(
+                data={selection_key: request.POST.getlist("participant_id")}
+                if selection_key else {},
+            )
+            if selection_required != bool(selection_key) or (mode and not selection_key):
+                form.add_error(None, "Выберите способ выгрузки.")
+            elif selection.is_valid():
+                try:
+                    jobs.create_export_job(
+                        program, request.user, source=jobs.ADMIN_SOURCE,
+                        query=form.cleaned_data, selection=selection.validated_data,
+                    )
+                except jobs.ParticipantExportBusy as error:
+                    form.add_error(None, str(error))
+                else:
+                    return redirect("admin:participant_export_page", object_id=object_id)
             else:
-                return redirect("admin:participant_export_page", object_id=object_id)
+                form.add_error(None, "Выберите участников для выгрузки или исключения.")
         filtered = filter_participant_rows(rows, form.cleaned_data, default_order=("pk",))
         page = Paginator(filtered, 25).get_page(request.GET.get("page"))
         for row in page:
