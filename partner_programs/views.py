@@ -158,9 +158,8 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
                 .first()
             )
         is_user_member = program_user_profile is not None
-        can_manage_launch = program.launch_managed and is_evaluation_manager(
-            request.user, program
-        )
+        can_manage = is_evaluation_manager(request.user, program)
+        can_manage_launch = program.launch_managed and can_manage
         solution_mode = program.solution_storage_mode == "solution"
         if solution_mode:
             from partner_programs.services.publishing import publish_program_if_due
@@ -200,6 +199,7 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
                 datetime_finished=program.datetime_finished,
                 is_user_manager=can_manage_launch,
             )
+        data["can_manage_program"] = can_manage
         data["is_user_member"] = is_user_member
         data["current_project_application"] = current_project_application
         if program.publish_projects_after_finish:

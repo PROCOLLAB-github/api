@@ -5,16 +5,26 @@ from partner_programs.models import PartnerProgram
 from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 
 
-def is_evaluation_manager(user, program):
-    if not user.is_authenticated or not user.is_active:
-        return False
-    if user.is_superuser or program.is_manager(user):
-        return True
-    return (
+def _can_manage_all_programs(user):
+    return user.is_superuser or (
         user.is_staff
         and user.has_perm("partner_programs.change_partnerprogram")
         and not user.groups.filter(name=SCOPED_ADMIN_GROUP).exists()
     )
+
+
+def is_evaluation_manager(user, program):
+    if not user.is_authenticated or not user.is_active:
+        return False
+    return _can_manage_all_programs(user) or program.is_manager(user)
+
+
+def manageable_programs(user, queryset):
+    if not user.is_authenticated or not user.is_active:
+        return queryset.none()
+    if _can_manage_all_programs(user):
+        return queryset
+    return queryset.filter(managers=user)
 
 
 def managed_program(pk, user, *, lock=False):
