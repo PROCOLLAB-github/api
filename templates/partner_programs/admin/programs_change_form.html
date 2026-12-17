@@ -25,6 +25,9 @@
         <li><a href="{{ program_project_fields_url }}">Дополнительные поля проектов</a></li>
     {% endif %}
     {% include "partner_programs/admin/program_evaluation_links.html" %}
+    {% if program_attention_url %}
+        <li><a href="{{ program_attention_url }}">Требует внимания</a></li>
+    {% endif %}
     {% if program_certificates_url %}
         <li><a href="{{ program_certificates_url }}">Сертификаты</a></li>
     {% endif %}

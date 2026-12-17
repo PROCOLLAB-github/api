@@ -22,6 +22,8 @@ from partner_programs.serializers.project_assignment_analytics import (
     ProjectAssignmentScopeSerializer,
     ProjectAssignmentScoresSerializer,
 )
+from partner_programs.services.analytics_actions_support import person_name
+from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.project_analytics import (
     build_project_analytics,
     participants_without_team_rows,
@@ -30,6 +32,7 @@ from partner_programs.services.project_analytics import (
     projects_not_submitted_rows,
 )
 from partner_programs.services.project_assignment_analytics import (
+    annotated_assignment_queryset,
     assignment_rows,
     build_assignment,
     build_assignment_scores,
@@ -101,7 +104,7 @@ class ProjectAnalyticsAttentionListAPIView(ProgramPermissionMixin, APIView):
         queryset = self.get_queryset(query.validated_data["search"])
         page = paginator.paginate_queryset(queryset, request, view=self)
         response = paginator.get_paginated_response(
-            self.serializer_class(page, many=True).data
+            self.serializer_class(page, many=True, context=self.serializer_context(page)).data
         )
         if self.include_mode:
             response.data["mode"] = (
@@ -109,6 +112,9 @@ class ProjectAnalyticsAttentionListAPIView(ProgramPermissionMixin, APIView):
             )
         response.data.update(self.get_metadata())
         return response
+
+    def serializer_context(self, page):
+        return {}
 
     def get_metadata(self):
         return {}
@@ -153,6 +159,30 @@ class ProjectAnalyticsProjectsAwaitingEvaluationAPIView(
         if search:
             queryset = queryset.filter(project__name__icontains=search)
         return queryset.order_by(F("datetime_submitted").asc(nulls_last=True), "pk")
+
+    def serializer_context(self, page):
+        if not is_evaluation_manager(self.request.user, self.program):
+            return {}
+        experts_by_project = {}
+        if page:
+            assignments = (
+                annotated_assignment_queryset(self.program.pk)
+                .filter(
+                    project_id__in=[link.project_id for link in page],
+                    expert__programs=self.program.pk,
+                )
+                .select_related("expert__user")
+                .order_by("pk")
+            )
+            for assignment in assignments:
+                experts_by_project.setdefault(assignment.project_id, []).append(
+                    {
+                        "id": assignment.expert_id,
+                        "full_name": person_name(assignment.expert.user),
+                        "completed": assignment.is_completed,
+                    }
+                )
+        return {"experts_by_project": experts_by_project}
 
 
 class ProjectAnalyticsProjectsNotSubmittedAPIView(ProjectAnalyticsAttentionListAPIView):

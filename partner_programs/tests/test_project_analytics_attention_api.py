@@ -48,7 +48,7 @@ class ProjectAnalyticsAttentionFixture:
     @classmethod
     def setUpTestData(cls):
         super().setUpTestData()
-        cls.manager = create_user(password=None)
+        cls.manager = create_user(password=None, is_active=True)
         cls.program = create_partner_program(
             is_competitive=True,
             is_distributed_evaluation=True,
@@ -375,7 +375,13 @@ class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase
         partly_evaluated = self.work(name="Partly evaluated")
         completed_assignment = self.assignment(partly_evaluated)
         self.score(partly_evaluated)
-        self.assignment(partly_evaluated, expert=create_rate_expert(program=self.program))
+        pending = self.assignment(partly_evaluated, expert=create_rate_expert(program=self.program))
+        foreign_link = self.work(project=partly_evaluated.project, program=self.other_program)
+        self.assignment(
+            foreign_link,
+            expert=create_rate_expert(program=self.other_program),
+            program=self.other_program,
+        )
         fully_evaluated = self.work(name="Fully evaluated")
         final_assignment = self.assignment(fully_evaluated)
         self.score(fully_evaluated)
@@ -402,6 +408,15 @@ class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase
         self.assertEqual(by_id[partly_evaluated.pk]["reason"], "partially_evaluated")
         self.assertEqual(by_id[partly_evaluated.pk]["reason_label"], "Частично оценено")
 
+        self.assertEqual(by_id[no_assignments.pk]["experts"], [])
+        self.assertEqual(
+            by_id[partly_evaluated.pk]["experts"],
+            [
+                {"id": completed_assignment.expert_id, "full_name": "Rate User", "completed": True},
+                {"id": pending.expert_id, "full_name": "Rate User", "completed": False},
+            ],
+        )
+
         assignments = self.client.get(
             reverse(
                 "partner_programs:project-analytics-assignments",
@@ -426,6 +441,16 @@ class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase
         self.assertEqual(
             data["count"], self.overview()["attention"]["projects_awaiting_evaluation"]
         )
+
+    def test_legacy_staff_can_read_awaiting_rows_without_expert_projection(self):
+        link = self.work()
+        self.assignment(link)
+        self.assertTrue(self.get(AWAITING)["results"][0]["experts"])
+        staff = create_user(is_staff=True, is_active=True)
+        self.client.force_authenticate(staff)
+        row = self.get(AWAITING)["results"][0]
+        self.assertEqual(row["program_project_id"], link.pk)
+        self.assertNotIn("experts", row)
 
     def test_zero_criteria_foreign_scores_and_maximum_do_not_complete(self):
         link = self.work()
@@ -498,6 +523,7 @@ class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase
                 "reason_label",
                 "assignments_total",
                 "assignments_completed",
+                "experts",
             },
         )
         self.assertEqual(
@@ -719,7 +745,7 @@ class ProjectAnalyticsAttentionQueryTests(ProjectAnalyticsAttentionFixture, Test
             ), self.assertNumQueries(0):
                 self.assertEqual(len(serializer_class(rows, many=True).data), 1)
 
-    def test_each_endpoint_has_fixed_four_queries_for_one_and_thirty_one_rows(self):
+    def test_each_endpoint_has_fixed_query_count_for_one_and_thirty_one_rows(self):
         self.participant(first_name="Scale")
         self.work(name="Scale")
         self.work(submitted=False, name="Scale")
@@ -738,4 +764,4 @@ class ProjectAnalyticsAttentionQueryTests(ProjectAnalyticsAttentionFixture, Test
             self.assertEqual(data["count"], 31)
             self.assertEqual(len(data["results"]), 31)
             self.assertEqual(len(queries), small[endpoint])
-            self.assertEqual(len(queries), 4)
+            self.assertEqual(len(queries), 6 if endpoint == AWAITING else 4)
