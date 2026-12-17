@@ -14,6 +14,7 @@ from django.utils import timezone
 from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
 from partner_programs import solution_admin  # noqa: F401
+from partner_programs.attention_admin import program_attention_page
 from partner_programs.solution_management_admin import solution_management_page
 from partner_programs.admin_certificates import ProgramCertificatesAdminMixin
 from partner_programs.admin_publication import (
@@ -658,6 +659,11 @@ class PartnerProgramAdmin(
         )
         custom_urls = [
             path(
+                "program-attention/<int:object_id>/",
+                self.admin_site.admin_view(partial(program_attention_page, model_admin=self)),
+                name="program_attention",
+            ),
+            path(
                 "solution-management/<int:program_id>/",
                 solution_admin_view,
                 name="program_solution_management",
@@ -771,6 +777,10 @@ class PartnerProgramAdmin(
         if object_id and str(object_id).isdecimal():
             extra_context["object_id"] = int(object_id)
             program = self.get_object(request, str(object_id))
+            if program and self.has_change_permission(request, program):
+                extra_context["program_attention_url"] = reverse(
+                    "admin:program_attention", args=[program.pk]
+                )
             if program and self.can_manage_certificates(request, program):
                 extra_context["program_certificates_url"] = reverse(
                     "admin:partner_programs_partnerprogram_certificate_settings",

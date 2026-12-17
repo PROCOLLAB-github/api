@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import skipUnless
 from unittest.mock import patch
 
+from django.contrib.auth.models import Group, Permission
 from django.core import mail, signing
 from django.db import close_old_connections, connection, transaction
 from django.test import TestCase, TransactionTestCase, override_settings
@@ -13,11 +14,14 @@ from partner_programs.models import (
     ProgramAttentionReminderBatch,
 )
 from partner_programs.services.attention_actions import (
+    EXCLUSION_SALT,
+    SALT,
     confirm_reminder,
     deliver_reminder,
     dispatch_pending_reminders,
     preview_reminder,
 )
+from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.tests.test_project_analytics_attention_api import (
     ProjectAnalyticsAttentionFixture,
 )
@@ -92,8 +96,120 @@ class AttentionActionsTests(AttentionAnalyticsTestCase):
         result = self.preview(self.selection(search="Target", excluded=[ids[0]]))
         self.assertEqual(result["selected_count"], 27)
         self.assertEqual(result["recipient_count"], 27)
+        self.assertEqual({row["user_id"] for row in result["recipients"]}, set(ids[1:]))
+        self.assertEqual(
+            set(result["recipients"][0]), {"user_id", "full_name", "email", "avatar"}
+        )
         self.assertEqual(ProgramAttentionReminder.objects.count(), 0)
         self.assertEqual(ProgramAttentionReminderBatch.objects.count(), 0)
+
+    def test_confirmation_with_exclusions_is_idempotent_across_both_preview_tokens(self):
+        keep = self.participant().user
+        exclude = self.participant().user
+        preview = self.preview()
+        ordinary = signing.loads(preview["token"], salt=SALT)
+        selective = signing.loads(preview["exclusion_token"], salt=EXCLUSION_SALT)
+        self.assertEqual(ordinary["request_id"], selective["request_id"])
+        with self.assertRaises(signing.BadSignature):
+            signing.loads(preview["exclusion_token"], salt=SALT)
+
+        payload = {
+            "token": preview["exclusion_token"],
+            "excluded_recipient_ids": [exclude.pk, exclude.pk],
+        }
+        with patch("partner_programs.services.attention_actions.queue_batch") as queue:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.post("reminders", payload)
+                self.assertEqual(response.status_code, 200, response.data)
+            self.assertEqual(queue.call_count, 1)
+            self.assertEqual(self.post("reminders", payload).data, response.data)
+            self.assertEqual(self.confirm(preview), response.data)
+            self.assertEqual(queue.call_count, 1)
+        self.assertEqual(response.data, {"created_count": 1, "skipped_count": 0})
+        self.assertEqual(ProgramAttentionReminderBatch.objects.count(), 1)
+        self.assertEqual(ProgramAttentionReminder.objects.get().recipient_id, keep.pk)
+        notice = Notification.objects.get(type="program_attention_reminder")
+        self.assertEqual(notice.recipient_id, keep.pk)
+
+    def test_confirmation_rejects_mismatched_tokens_and_exclusions(self):
+        first, second = [self.participant().user for _ in range(2)]
+        foreign = self.participant(program=self.other_program).user
+        preview = self.preview()
+        for token, excluded in (
+            (preview["token"], [first.pk]),
+            (preview["exclusion_token"], []),
+            (preview["exclusion_token"] + "tamper", [first.pk]),
+            (preview["exclusion_token"], [first.pk, second.pk]),
+            (preview["exclusion_token"], [foreign.pk]),
+            (preview["exclusion_token"], [-1]),
+        ):
+            with self.subTest(excluded=excluded):
+                response = self.post(
+                    "reminders", {"token": token, "excluded_recipient_ids": excluded}
+                )
+                self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(ProgramAttentionReminderBatch.objects.exists())
+        self.assertFalse(ProgramAttentionReminder.objects.exists())
+
+    def test_legacy_staff_gets_short_preview_with_no_new_fields(self):
+        for _ in range(21):
+            self.participant()
+        ordinary_staff = create_user(is_staff=True, is_active=True)
+        scoped_staff = create_user(is_staff=True, is_active=True)
+        group, _ = Group.objects.get_or_create(name=SCOPED_ADMIN_GROUP)
+        scoped_staff.groups.add(group)
+        scoped_staff.user_permissions.add(Permission.objects.get(codename="change_partnerprogram"))
+        for user in (ordinary_staff, scoped_staff):
+            with self.subTest(user=user):
+                self.client.force_authenticate(user)
+                preview = self.preview()
+                self.assertEqual(preview["recipient_count"], 21)
+                self.assertEqual(len(preview["recipients"]), 20)
+                self.assertEqual(set(preview["recipients"][0]), {"user_id", "full_name"})
+                self.assertNotIn("exclusion_token", preview)
+                self.assertEqual(self.confirm(preview)["created_count"], 21)
+
+    def test_revoked_manager_can_use_legacy_confirmation_but_cannot_exclude(self):
+        self.manager.is_staff = True
+        self.manager.save(update_fields=["is_staff"])
+        self.participant()
+        excluded = self.participant().user_id
+        preview = self.preview()
+        retry = self.preview()
+        confirmation = {
+            "token": preview["exclusion_token"],
+            "excluded_recipient_ids": [excluded],
+        }
+        self.assertEqual(self.post("reminders", confirmation).status_code, 200)
+        self.program.managers.remove(self.manager)
+        self.assertEqual(self.post("reminders", confirmation).status_code, 403)
+        self.assertEqual(
+            self.post("reminders", {**confirmation, "token": retry["exclusion_token"]}).status_code,
+            403,
+        )
+        self.assertEqual(ProgramAttentionReminderBatch.objects.count(), 1)
+        self.assertEqual(self.confirm(retry)["created_count"], 2)
+
+    def test_confirmation_with_exclusions_revalidates_approved_assignments(self):
+        work = self.work()
+        self.assignment(work)
+        excluded = create_rate_expert(program=self.program)
+        self.assignment(work, expert=excluded)
+        preview = self.preview(category=WORKS)
+        self.score(work)
+        newcomer = create_rate_expert(program=self.program)
+        self.assignment(work, expert=newcomer)
+        response = self.post(
+            "reminders",
+            {
+                "token": preview["exclusion_token"],
+                "excluded_recipient_ids": [excluded.pk],
+            },
+            WORKS,
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(response.data, {"created_count": 0, "skipped_count": 1})
+        self.assertFalse(ProgramAttentionReminder.objects.exists())
 
     def test_never_visited_uses_both_activity_fields_and_not_email_activation(self):
         unseen = self.participant(is_active=False).user

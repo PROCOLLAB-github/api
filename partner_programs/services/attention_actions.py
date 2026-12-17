@@ -14,7 +14,7 @@ from django.db.models.functions import Concat
 from django.template.loader import render_to_string
 from django.utils import timezone
 from openpyxl import Workbook
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from partner_programs.models import (
     PartnerProgram,
@@ -24,7 +24,7 @@ from partner_programs.models import (
 from partner_programs.serializers.project_analytics_attention import (
     ProjectAnalyticsAwaitingProjectSerializer as ProgramAttentionProjectSerializer,
 )
-from partner_programs.serializers.attention_actions import MAX_SELECTION
+from partner_programs.serializers.attention_actions import CATEGORIES, MAX_SELECTION
 from partner_programs.services.project_analytics import (
     participants_without_team_rows,
     participants_without_visit_rows,
@@ -33,6 +33,7 @@ from partner_programs.services.project_analytics import (
 from partner_programs.services.project_assignment_analytics import (
     annotated_assignment_queryset,
 )
+from partner_programs.services.evaluation_access import is_evaluation_manager
 from partner_programs.services.exports import _literal_excel_cell
 from partner_programs.services.analytics_actions_support import (
     managed_program,
@@ -46,6 +47,7 @@ from partner_programs.solution_constants import SOLUTION_AWAITING
 
 logger = logging.getLogger(__name__)
 SALT = "program-attention-reminder-v1"
+EXCLUSION_SALT = "program-attention-reminder-exclusions-v1"
 PREVIEW_TTL = 15 * 60
 MAX_ATTEMPTS = 4
 LABELS = {
@@ -173,14 +175,26 @@ def message_for(program, category, recipient, rows):
     return f"{greeting}\n\n{text}", path
 
 
-def preview_reminder(program, category, actor, payload):
+def require_assigned_works(without_assignments_count):
+    if without_assignments_count != 0:
+        raise ValidationError(
+            {"detail": "Для напоминания у всех выбранных работ должны быть незавершённые назначения."}
+        )
+
+
+def preview_reminder(program, category, actor, payload, *, require_all_assigned=False):
     rows = selected_rows(program, category, payload)
     targets = recipient_targets(program, category, rows)
     users = CustomUser.objects.in_bulk([t["user_id"] for t in targets])
     available = [
         t for t in targets if users.get(t["user_id"]) and users[t["user_id"]].email
     ]
-    assigned_sources = {sid for t in targets for sid in t["source_ids"]}
+    without_assignments_count = 0
+    if category in ("projects-awaiting-evaluation", SOLUTION_AWAITING):
+        assigned_sources = {sid for target in targets for sid in target["source_ids"]}
+        without_assignments_count = len(rows) - len(assigned_sources)
+    if require_all_assigned:
+        require_assigned_works(without_assignments_count)
     preview_text = ""
     if available:
         first = available[0]
@@ -190,46 +204,52 @@ def preview_reminder(program, category, actor, payload):
             users[first["user_id"]],
             [r for r in rows if source_id(r, category) in first["source_ids"]],
         )
-    token = (
-        signing.dumps(
-            {
-                "request_id": str(uuid.uuid4()),
-                "program_id": program.pk,
-                "actor_id": actor.pk,
-                "category": category,
-                "source_ids": [source_id(r, category) for r in rows],
-                "targets": available,
-            },
-            salt=SALT,
-            compress=True,
-        )
-        if available
-        else None
-    )
-    return {
-        "token": token,
+    snapshot = {
+        "request_id": str(uuid.uuid4()),
+        "program_id": program.pk,
+        "actor_id": actor.pk,
+        "category": category,
+        "source_ids": [source_id(r, category) for r in rows],
+        "targets": available,
+    }
+    can_exclude = category in CATEGORIES and is_evaluation_manager(actor, program)
+    if can_exclude and category == "projects-awaiting-evaluation":
+        snapshot["without_assignments_count"] = without_assignments_count
+    recipients = []
+    for target in available if can_exclude else available[:20]:
+        user = users[target["user_id"]]
+        recipient = {"user_id": user.pk, "full_name": person_name(user)}
+        if can_exclude:
+            recipient.update(email=user.email, avatar=user.avatar)
+        recipients.append(recipient)
+    result = {
+        "token": signing.dumps(snapshot, salt=SALT, compress=True) if available else None,
         "selected_count": len(rows),
         "recipient_count": len(available),
-        "without_assignments_count": len(rows) - len(assigned_sources)
-        if category in ("projects-awaiting-evaluation", SOLUTION_AWAITING)
-        else 0,
+        "without_assignments_count": without_assignments_count,
         "unavailable_count": len(targets) - len(available),
         "preview_text": preview_text,
-        "recipients": [
-            {"user_id": t["user_id"], "full_name": person_name(users[t["user_id"]])}
-            for t in available[:20]
-        ],
+        "recipients": recipients,
         "expires_in": PREVIEW_TTL,
     }
+    if can_exclude:
+        # A server predating exclusions rejects this signature before creating reminders.
+        result["exclusion_token"] = (
+            signing.dumps(snapshot, salt=EXCLUSION_SALT, compress=True) if available else None
+        )
+    return result
 
 
-def fresh_targets(program, category, ids, snapshot):
+def fresh_targets(program, category, ids, snapshot, *, require_all_assigned=False):
     rows = selected_rows(
         program,
         category,
         {"search": "", "selection": {"mode": "selected", "ids": ids, "excluded_ids": []}},
     )
     current = {t["user_id"]: t for t in recipient_targets(program, category, rows)}
+    if require_all_assigned:
+        assigned_sources = {sid for target in current.values() for sid in target["source_ids"]}
+        require_assigned_works(len(rows) - len(assigned_sources))
     assignment_sources = {}
     if category == SOLUTION_AWAITING:
         from partner_programs.services.solution_attention import solution_assignment_sources
@@ -268,9 +288,15 @@ def fresh_targets(program, category, ids, snapshot):
     return rows, result
 
 
-def confirm_reminder(program, category, actor, token):
+def confirm_reminder(
+    program, category, actor, token, *, excluded_recipient_ids=(), require_all_assigned=False
+):
+    excluded = set(excluded_recipient_ids)
+    if excluded and category not in CATEGORIES:
+        raise ValidationError({"detail": "Для этого списка исключения недоступны."})
+    salt = EXCLUSION_SALT if excluded else SALT
     try:
-        data = signing.loads(token, salt=SALT, max_age=PREVIEW_TTL)
+        data = signing.loads(token, salt=salt, max_age=PREVIEW_TTL)
     except signing.BadSignature:
         raise ValidationError(
             {"detail": "Предпросмотр устарел. Проверьте получателей еще раз."}
@@ -283,17 +309,28 @@ def confirm_reminder(program, category, actor, token):
         raise ValidationError(
             {"detail": "Предпросмотр относится к другому списку или пользователю."}
         )
+    snapshot = data["targets"]
+    if excluded:
+        if excluded - {target["user_id"] for target in snapshot}:
+            raise ValidationError({"detail": "Получатель не входит в список напоминаний."})
+        snapshot = [target for target in snapshot if target["user_id"] not in excluded]
+        if not snapshot:
+            raise ValidationError({"detail": "Оставьте хотя бы одного получателя."})
     with transaction.atomic():
         # Serialize confirmations for the same program; token UUID is the durable
         # idempotency key, including when the client loses the HTTP response.
         program = managed_program(program.pk, actor, lock=True)
+        if excluded and not is_evaluation_manager(actor, program):
+            raise PermissionDenied("У вас нет права исключать получателей в этой программе.")
+        if require_all_assigned:
+            require_assigned_works(data.get("without_assignments_count"))
         existing = ProgramAttentionReminderBatch.objects.filter(
             pk=data["request_id"]
         ).first()
         if existing:
             return existing.result
         rows, targets = fresh_targets(
-            program, category, data["source_ids"], data["targets"]
+            program, category, data["source_ids"], snapshot, require_all_assigned=require_all_assigned
         )
         users = CustomUser.objects.in_bulk([t["user_id"] for t in targets])
         targets = [
@@ -301,7 +338,7 @@ def confirm_reminder(program, category, actor, token):
         ]
         result = {
             "created_count": len(targets),
-            "skipped_count": len(data["targets"]) - len(targets),
+            "skipped_count": len(snapshot) - len(targets),
         }
         batch = ProgramAttentionReminderBatch.objects.create(
             id=data["request_id"],

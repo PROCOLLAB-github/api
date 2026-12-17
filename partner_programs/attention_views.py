@@ -6,7 +6,7 @@ from rest_framework.views import APIView
 from partner_programs.serializers.attention_actions import (
     CATEGORIES,
     AttentionActionSerializer,
-    AttentionConfirmationSerializer,
+    AttentionRecipientConfirmationSerializer,
 )
 from partner_programs.services.attention_actions import (
     confirm_reminder,
@@ -28,7 +28,7 @@ class AttentionActionView(APIView):
         ):
             raise Http404
         serializer = (
-            AttentionConfirmationSerializer(data=request.data)
+            AttentionRecipientConfirmationSerializer(data=request.data)
             if action == "reminders"
             else AttentionActionSerializer(data=request.data)
         )
@@ -36,7 +36,7 @@ class AttentionActionView(APIView):
         if action == "reminders":
             response = Response(
                 confirm_reminder(
-                    program, category, request.user, serializer.validated_data["token"]
+                    program, category, request.user, **serializer.validated_data
                 )
             )
         elif action == "reminder-preview":

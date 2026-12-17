@@ -72,6 +72,16 @@ class ProjectAnalyticsAwaitingProjectSerializer(serializers.Serializer):
     reason_label = serializers.SerializerMethodField()
     assignments_total = serializers.IntegerField(min_value=0, allow_null=True)
     assignments_completed = serializers.IntegerField(min_value=0, allow_null=True)
+    experts = serializers.SerializerMethodField()
+
+    def get_fields(self):
+        fields = super().get_fields()
+        if "experts_by_project" not in self.context:
+            fields.pop("experts")
+        return fields
+
+    def get_experts(self, link):
+        return self.context["experts_by_project"].get(link.project_id, [])
 
     def get_reason_label(self, link):
         return WAITING_REASONS[link.reason]

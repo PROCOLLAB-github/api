@@ -1,0 +1,78 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+<div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Главная</a> &rsaquo;
+    <a href="{% url 'admin:partner_programs_partnerprogram_changelist' %}">Программы</a> &rsaquo;
+    <a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">{{ program.name }}</a> &rsaquo;
+    Требует внимания
+</div>
+{% endblock %}
+
+{% block content %}
+<form method="get">
+    <label for="attention-category">Категория</label>
+    <select name="category" id="attention-category">
+        {% for key, label in categories %}
+            <option value="{{ key }}"{% if key == category %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+    </select>
+    <label for="attention-search">Поиск по имени или названию</label>
+    <input type="search" id="attention-search" name="search" maxlength="200" value="{{ search }}">
+    <button type="submit">Показать список</button>
+</form>
+
+{% if error %}<p class="errornote" role="alert">{{ error }}</p>{% endif %}
+
+{% if result %}
+    <p role="status">Напоминаний создано: {{ result.created_count }}. Пропущено: {{ result.skipped_count }}.</p>
+{% elif preview %}
+    <h2>Предпросмотр напоминаний</h2>
+    <p>Выбрано строк: {{ preview.selected_count }}. Получателей: {{ preview.recipient_count }}.
+        Без назначений: {{ preview.without_assignments_count }}. Недоступных получателей: {{ preview.unavailable_count }}.</p>
+    {% if preview.token %}
+        <p>{{ preview.preview_text }}</p>
+        <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="category" value="{{ category }}">
+            <input type="hidden" name="search" value="{{ search }}">
+            <input type="hidden" name="token" value="{{ preview.token }}">
+            <input type="hidden" name="exclusion_token" value="{{ preview.exclusion_token }}">
+            <fieldset class="module">
+                <legend>Отметьте получателей, которым не нужно отправлять напоминание</legend>
+                <ul>
+                    {% for recipient in preview.recipients %}
+                        <li><label><input type="checkbox" name="excluded_recipient_ids" value="{{ recipient.user_id }}">
+                            {{ recipient.full_name }} ({{ recipient.email }})</label></li>
+                    {% endfor %}
+                </ul>
+            </fieldset>
+            <button type="submit" class="button" name="action" value="confirm">Отправить напоминания</button>
+        </form>
+    {% else %}
+        <p>Нет доступных получателей.</p>
+    {% endif %}
+{% elif rows %}
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="category" value="{{ category }}">
+        <input type="hidden" name="search" value="{{ search }}">
+        <fieldset class="module">
+            <legend>Какие строки использовать</legend>
+            <label><input type="radio" name="mode" value="selected" checked> Только отмеченные</label>
+            <label><input type="radio" name="mode" value="all"> Все найденные, кроме отмеченных</label>
+            <ul>
+                {% for row in rows %}
+                    <li><label><input type="checkbox" name="row_ids" value="{{ row.id }}"> {{ row.name }}</label></li>
+                {% endfor %}
+            </ul>
+        </fieldset>
+        {% if can_preview %}
+            <button type="submit" class="button" name="action" value="preview">Проверить получателей</button>
+        {% endif %}
+        <button type="submit" class="button" name="action" value="export">Скачать Excel</button>
+    </form>
+{% elif not error %}
+    <p>Ничего не найдено.</p>
+{% endif %}
+{% endblock %}
