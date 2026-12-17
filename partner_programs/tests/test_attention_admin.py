@@ -9,6 +9,7 @@ from partner_programs.models import ProgramAttentionReminder, ProgramAttentionRe
 from partner_programs.services.attention_actions import preview_reminder
 from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
 from partner_programs.tests.helpers import create_user
+from partner_programs.tests.test_case_fields import create_case_field
 from partner_programs.tests.test_project_analytics_attention_api import ProjectAnalyticsAttentionFixture
 
 TEAMS = "participants-without-team"
@@ -36,6 +37,37 @@ class ProgramAttentionAdminTests(ProjectAnalyticsAttentionFixture, TestCase):
 
     def post(self, action, category=TEAMS, **data):
         return self.client.post(self.path, {"category": category, "action": action, **data})
+
+    def test_case_summary_matches_project_analytics_and_keeps_case_names_literal(self):
+        empty = self.client.get(self.path, {"export": "cases"})
+        self.assertContains(empty, "Нет данных для выгрузки", status_code=400)
+        create_case_field(self.program, options=["=A1", "Второй"])
+        self.work()
+        self.work(submitted=False)
+        self.work(program=self.other_program)
+        result = self.client.get(self.path, {"export": "cases"})
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("no-store", result.headers["Cache-Control"])
+        sheet = load_workbook(io.BytesIO(result.content)).active
+        self.assertEqual(sheet.title, "Кейсы")
+        self.assertEqual(sheet["A2"].data_type, "s")
+        self.assertEqual(list(sheet.values), [
+            ("Кейс", "Проекты", "Сдано", "Участники"),
+            ("=A1", 0, 0, 0),
+            ("Второй", 0, 0, 0),
+            ("Без выбранного кейса", 2, 1, 0),
+        ])
+
+    def test_case_summary_omits_inapplicable_submission_and_empty_without_case(self):
+        create_case_field(self.program, options=["Первый"])
+        self.program.is_competitive = False
+        self.program.save(update_fields=["is_competitive"])
+        result = self.client.get(self.path, {"export": "cases"})
+        sheet = load_workbook(io.BytesIO(result.content)).active
+        self.assertEqual(list(sheet.values), [("Кейс", "Проекты", "Участники"), ("Первый", 0, 0)])
+        self.program.solution_storage_mode = "solution"
+        self.program.save(update_fields=["solution_storage_mode"])
+        self.assertEqual(self.client.get(self.path, {"export": "cases"}).status_code, 404)
 
     def test_admin_can_export_selected_or_all_with_search_and_exclusions(self):
         first, second = [self.participant(first_name="Attention").user for _ in range(2)]
@@ -120,8 +152,13 @@ class ProgramAttentionAdminTests(ProjectAnalyticsAttentionFixture, TestCase):
             self.client.get(reverse("admin:program_attention", args=[self.other_program.pk])).status_code,
             404,
         )
+        self.assertEqual(
+            self.client.get(reverse("admin:program_attention", args=[self.other_program.pk]),
+                            {"export": "cases"}).status_code, 404
+        )
         outsider = create_user(is_staff=True, is_active=True)
         self.client.force_login(outsider)
+        self.assertEqual(self.client.get(self.path, {"export": "cases"}).status_code, 403)
         self.assertEqual(self.client.get(self.path).status_code, 403)
         self.assertEqual(self.post("export", mode="all").status_code, 403)
         self.expert.is_staff = True

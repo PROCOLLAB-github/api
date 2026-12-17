@@ -27,6 +27,9 @@
     {% include "partner_programs/admin/program_evaluation_links.html" %}
     {% if program_attention_url %}
         <li><a href="{{ program_attention_url }}">Требует внимания</a></li>
+        {% if original.solution_storage_mode != "solution" %}
+            <li><a href="{{ program_attention_url }}?export=cases">Скачать сводку по кейсам в Excel</a></li>
+        {% endif %}
     {% endif %}
     {% if program_certificates_url %}
         <li><a href="{{ program_certificates_url }}">Сертификаты</a></li>
