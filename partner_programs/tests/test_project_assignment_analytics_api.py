@@ -698,6 +698,7 @@ class ProjectAssignmentContractTests(ProjectAssignmentAnalyticsFixture, TestCase
                     "evaluation_status": {
                         "mode": "distributed" if distributed else "open",
                         "max_evaluations_per_project": 3,
+                        "required_evaluators": None,
                         "assignments": {"total": 4, "pending": 3, "evaluated": 1},
                         "projects": {
                             "submitted": 3,

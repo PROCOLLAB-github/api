@@ -60,6 +60,7 @@ class ProjectAnalyticsProjectsSerializer(serializers.Serializer):
 class ProjectAnalyticsEvaluationSerializer(serializers.Serializer):
     mode = serializers.ChoiceField(choices=("open", "distributed"))
     max_evaluations_per_project = serializers.IntegerField(min_value=1, allow_null=True)
+    required_evaluators = serializers.IntegerField(min_value=1, allow_null=True)
     assignments = ProjectAnalyticsAssignmentsSerializer()
     projects = ProjectAnalyticsProjectsSerializer()
 
