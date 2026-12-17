@@ -172,6 +172,13 @@ def _assignment_metrics(assignments):
     return metrics, by_project
 
 
+def _evaluation_quota(program):
+    """В открытом режиме достаточно первой оценки, в распределённом учитываем квоту."""
+    if not program.is_distributed_evaluation:
+        return None
+    return program.required_evaluators or None
+
+
 def project_evaluation_rows(program, rows=None):
     """Classify program project links with the organizer's completion rule."""
     if rows is None:
@@ -201,7 +208,9 @@ def project_evaluation_rows(program, rows=None):
                 then=Value("awaiting_evaluation"),
             ),
             When(
-                assignments_completed__lt=F("assignments_total"),
+                assignments_completed__lt=(
+                    _evaluation_quota(program) or F("assignments_total")
+                ),
                 then=Value("partially_evaluated"),
             ),
             default=Value("evaluated"),
@@ -314,7 +323,7 @@ def _solution_metrics(program, assignments):
             assigned = assignments.get(project_id, {"total": 0, "evaluated": 0})
             if assigned["evaluated"] == 0:
                 state = "awaiting_evaluation"
-            elif assigned["evaluated"] < assigned["total"]:
+            elif assigned["evaluated"] < (_evaluation_quota(program) or assigned["total"]):
                 state = "partially_evaluated"
             else:
                 state = "evaluated"
@@ -389,6 +398,7 @@ def build_project_analytics(program, *, now=None) -> dict:
         "evaluation_status": {
             "mode": "distributed" if program.is_distributed_evaluation else "open",
             "max_evaluations_per_project": program.max_project_rates,
+            "required_evaluators": _evaluation_quota(program),
             "assignments": assignments,
             "projects": {
                 key: solutions[key]

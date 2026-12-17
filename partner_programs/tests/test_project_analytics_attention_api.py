@@ -330,6 +330,41 @@ class ParticipantsWithoutTeamTests(ProjectAnalyticsAttentionFixture, TestCase):
 
 
 class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase):
+    def test_quota_applies_to_overview_and_waiting_list_but_not_assignment_progress(self):
+        link = self.work()
+        self.assignment(link)
+        self.score(link)
+        PartnerProgram.objects.filter(pk=self.program.pk).update(required_evaluators=3)
+
+        payload = self.overview()
+        self.assertEqual(payload["solution_funnel"]["evaluated"], 0)
+        self.assertEqual(payload["attention"]["projects_awaiting_evaluation"], 1)
+        status = payload["evaluation_status"]
+        self.assertEqual(status["required_evaluators"], 3)
+        self.assertEqual(status["projects"]["partially_evaluated"], 1)
+        self.assertEqual(status["assignments"], {"total": 1, "evaluated": 1, "pending": 0})
+        waiting = self.get(AWAITING)
+        self.assertEqual(waiting["count"], 1)
+        self.assertEqual(waiting["results"][0]["status"], "partially_evaluated")
+
+        self.assignment(link, expert=create_rate_expert(program=self.program))
+        PartnerProgram.objects.filter(pk=self.program.pk).update(required_evaluators=1)
+        payload = self.overview()
+        self.assertEqual(payload["solution_funnel"]["evaluated"], 1)
+        self.assertEqual(payload["evaluation_status"]["assignments"]["pending"], 1)
+        self.assertEqual(payload["attention"]["projects_awaiting_evaluation"], 0)
+        self.assertEqual(self.get(AWAITING)["count"], 0)
+
+    def test_open_mode_ignores_saved_assignment_quota(self):
+        self.set_open_mode()
+        PartnerProgram.objects.filter(pk=self.program.pk).update(required_evaluators=3)
+        link = self.work()
+        self.score(link, criteria=self.criteria[:1])
+        payload = self.overview()
+        self.assertIsNone(payload["evaluation_status"]["required_evaluators"])
+        self.assertEqual(payload["solution_funnel"]["evaluated"], 1)
+        self.assertEqual(self.get(AWAITING)["count"], 0)
+
     def test_distributed_reasons_and_completion_parity_with_assignment_list(self):
         no_assignments = self.work(name="No assignments")
         none_complete = self.work(name="None complete")
