@@ -6,7 +6,7 @@ from partner_programs.models import PartnerProgram
 from partner_programs.program_evaluation_views import ProgramEvaluationView
 from partner_programs.serializers.program_launch import StrictInput
 from partner_programs.services import program_launch as service
-from partner_programs.services.program_registrations import SCOPED_ADMIN_GROUP
+from partner_programs.services.evaluation_access import manageable_programs
 
 
 class CreateInput(StrictInput):
@@ -46,20 +46,10 @@ class ManagedLaunchProgramsView(ProgramEvaluationView):
     def get(self, request):
         form = ListInput(data=request.query_params)
         form.is_valid(raise_exception=True)
-        user = request.user
         data = form.validated_data
-        rows = PartnerProgram.objects.filter(name__icontains=data["search"])
-        if not user.is_active:
-            rows = rows.none()
-        elif not (
-            user.is_superuser
-            or (
-                user.is_staff
-                and user.has_perm("partner_programs.change_partnerprogram")
-                and not user.groups.filter(name=SCOPED_ADMIN_GROUP).exists()
-            )
-        ):
-            rows = rows.filter(managers=user)
+        rows = manageable_programs(
+            request.user, PartnerProgram.objects.filter(name__icontains=data["search"])
+        )
         rows = rows.order_by("-datetime_created", "-pk")
         limit, offset = data["limit"], data["offset"]
         end = offset + limit
