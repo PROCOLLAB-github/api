@@ -16,6 +16,7 @@ from django.utils import timezone
 from openpyxl import Workbook
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from partner_programs.services.project_case_analytics import build_project_case_analytics
 from partner_programs.models import (
     PartnerProgram,
     ProgramAttentionReminder,
@@ -486,6 +487,28 @@ def deliver_reminder(pk):
         notice.save(update_fields=["attempts", "delivery_status", "emailed_at"])
     if error is not None:
         raise error
+
+
+def export_case_summary(program):
+    """Те же агрегаты, порядок и применимость сдачи, что в обзоре организатора."""
+    cases = build_project_case_analytics(program)
+    rows = list(cases["items"])
+    if cases["without_case"]["projects_total"]:
+        rows.append({"name": "Без выбранного кейса", **cases["without_case"]})
+    if not rows:
+        raise ValidationError({"detail": "Нет данных для выгрузки сводки по кейсам."})
+    fields = [("Кейс", "name"), ("Проекты", "projects_total")]
+    if cases["submission_applicable"]:
+        fields.append(("Сдано", "submitted"))
+    fields.append(("Участники", "participants_total"))
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet("Кейсы")
+    sheet.append([label for label, _ in fields])
+    for row in rows:
+        sheet.append([_literal_excel_cell(sheet, row[key]) for _, key in fields])
+    output = io.BytesIO()
+    book.save(output)
+    return output.getvalue()
 
 
 def export_attention(program, category, payload):

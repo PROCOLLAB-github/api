@@ -17,6 +17,7 @@ from partner_programs.services.attention_actions import (
     LABELS,
     confirm_reminder,
     export_attention,
+    export_case_summary,
     preview_reminder,
     selected_rows,
     source_id,
@@ -41,6 +42,15 @@ def display_rows(program, category, payload):
                 "id": row_id,
                 "name": participant_name(row_id, row["user__first_name"], row["user__last_name"]),
             }
+
+
+def excel_download(content, filename):
+    response = HttpResponse(
+        content, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    response["Content-Disposition"] = f'attachment; filename="{filename}"'
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @require_http_methods(["GET", "POST"])
@@ -74,6 +84,10 @@ def program_attention_page(request, object_id, *, model_admin):
     )
     status = 200
     try:
+        if request.method == "GET" and params.get("export") == "cases":
+            if program.solution_storage_mode == "solution":
+                raise Http404
+            return excel_download(export_case_summary(program), f"program-{program.pk}-cases.xlsx")
         if action in ("preview", "confirm") and not reminders_applicable:
             raise ValidationError({"detail": "Для этого списка доступна только выгрузка."})
         if action == "confirm":
@@ -105,13 +119,7 @@ def program_attention_page(request, object_id, *, model_admin):
                 "Проверьте режим выбора, отмеченные строки и поисковый запрос.",
             )
             if action == "export":
-                response = HttpResponse(
-                    export_attention(program, category, payload),
-                    content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                )
-                response["Content-Disposition"] = 'attachment; filename="attention.xlsx"'
-                response["Cache-Control"] = "private, no-store"
-                return response
+                return excel_download(export_attention(program, category, payload), "attention.xlsx")
             context["preview"] = preview_reminder(
                 program, category, request.user, payload, require_all_assigned=require_all_assigned
             )
