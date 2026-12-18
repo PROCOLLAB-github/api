@@ -15,7 +15,7 @@ class RegistrationSelectionInput(StrictInput):
 
 
 class RegistrationConfirmationInput(RegistrationSelectionInput):
-    preview_token = serializers.CharField(max_length=4000)
+    preview_token = serializers.CharField(max_length=service.MAX_PREVIEW_TOKEN_LENGTH)
 
 
 class ProgramParticipantRemovalPreviewView(ProgramEvaluationView):

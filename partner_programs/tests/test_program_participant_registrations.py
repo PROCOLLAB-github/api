@@ -63,6 +63,35 @@ class ProgramParticipantRegistrationsTests(TestCase):
     def admin_url(registration):
         return reverse("admin:partner_programs_partnerprogramuserprofile_change", args=[registration.pk])
 
+    def test_selection_reuses_list_scope_and_filters_across_pages(self):
+        url = self.list_url() + "selection/"
+        for query in ({}, {"search": "production-fixture"}, {"activity": "never"},
+                      {"order": "activity_desc"}, {"region_scope": "without_region"}):
+            with self.subTest(query=query):
+                page = self.api.get(self.list_url(), query)
+                selected = self.api.get(url, {**query, "limit": 1, "offset": 1})
+                self.assertEqual(selected.status_code, 200)
+                self.assertEqual(selected["Cache-Control"], "private, no-store")
+                self.assertEqual(selected.data, {"ids": [r["id"] for r in page.data["results"]]})
+                self.assertNotIn(self.foreign.pk, selected.data["ids"])
+        self.assertEqual(self.api.get(url, {"region_scope": "selected"}).status_code, 400)
+        self.assertEqual(self.api.post(url, {}).status_code, 405)
+        self.api.force_authenticate(self.participant)
+        self.assertEqual(self.api.get(url).status_code, 403)
+
+    def test_answer_flag_matches_visible_rows_without_returning_contents(self):
+        for data in ({}, {"password": "secret", "Password_Confirm": "secret"},
+                     {"old": False}, "Старый текст", []):
+            with self.subTest(data=data):
+                self.orphan.partner_program_data = data
+                self.orphan.save(update_fields=["partner_program_data"])
+                answers = self.api.get(self.answers_url(self.orphan)).data["answers"]
+                rows = self.api.get(self.list_url()).data["results"]
+                row = next(item for item in rows if item["id"] == self.orphan.pk)
+                self.assertIs(row["has_registration_answers"], bool(answers))
+                self.assertNotIn("partner_program_data", row)
+                self.assertNotIn("secret", str(row))
+
     def test_search_and_pagination_are_scoped_and_list_excludes_answers(self):
         page = self.api.get(self.list_url(), {"limit": 1})
         self.assertEqual(page.status_code, 200)

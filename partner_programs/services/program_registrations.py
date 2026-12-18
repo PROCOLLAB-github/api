@@ -137,6 +137,13 @@ def visible_registration_answer_key(key):
     return normalized_key not in ACCOUNT_SECRET_KEYS
 
 
+def has_registration_answers(registration):
+    answers = registration.partner_program_data
+    if not isinstance(answers, dict):
+        return answers is not None
+    return any(visible_registration_answer_key(key) for key in answers)
+
+
 def registration_question_labels(schema):
     if not isinstance(schema, dict):
         return {}

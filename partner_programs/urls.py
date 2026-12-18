@@ -425,6 +425,11 @@ urlpatterns = [
         name="management-participants",
     ),
     path(
+        "<int:program_id>/management/participants/selection/",
+        ProgramParticipantListView.as_view(selection_only=True),
+        name="management-participant-selection",
+    ),
+    path(
         "<int:program_id>/management/participants/removal/preview/",
         ProgramParticipantRemovalPreviewView.as_view(),
         name="management-participant-removal-preview",
