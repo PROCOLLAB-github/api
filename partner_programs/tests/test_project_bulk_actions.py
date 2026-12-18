@@ -83,6 +83,10 @@ class ProjectBulkActionsTests(TestCase):
         self.assertEqual(selection.data["ids"], self.ids[:2])
         self.assertEqual(selection.data["total_count"], 2)
         self.assertEqual(
+            [row["project_id"] for row in selection.data["projects"]],
+            [self.first.project_id, self.second.project_id],
+        )
+        self.assertEqual(
             self._post(
                 "preview", {"action": "submit", "ids": [self.foreign.pk]}
             ).status_code,

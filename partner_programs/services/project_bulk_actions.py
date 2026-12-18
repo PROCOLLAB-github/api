@@ -39,7 +39,7 @@ def selection(program, filters):
     field = get_program_case_field(program)
     rows = list(
         case_project_rows(program, field=field, selection=filters).values(
-            "pk", "case_name", "submitted", "project__draft"
+            "pk", "project_id", "case_name", "submitted", "project__draft"
         )[: MAX_PROJECTS + 1]
     )
     if len(rows) > MAX_PROJECTS:
@@ -52,6 +52,7 @@ def selection(program, filters):
         "projects": [
             {
                 "id": row["pk"],
+                "project_id": row["project_id"],
                 "case_name": row["case_name"],
                 "submitted": row["submitted"],
                 "draft": row["project__draft"],

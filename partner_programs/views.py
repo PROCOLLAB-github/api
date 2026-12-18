@@ -192,12 +192,17 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
         if program.launch_managed:
             data.update(
                 description=program.description,
+                is_user_manager=can_manage_launch,
+            )
+        # Older programs also use the management header. Keep the public
+        # membership and news permissions independent of the management grant.
+        if program.launch_managed or can_manage:
+            data.update(
                 draft=program.draft,
                 program_format=program.program_format,
                 is_competitive=program.is_competitive,
                 datetime_started=program.datetime_started,
                 datetime_finished=program.datetime_finished,
-                is_user_manager=can_manage_launch,
             )
         data["can_manage_program"] = can_manage
         data["is_user_member"] = is_user_member
@@ -219,6 +224,22 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             request.user.is_authenticated
             and program.experts.filter(user_id=request.user.pk).exists()
         )
+        if (
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.email
+            and not data["is_user_expert"]
+        ):
+            from project_rates.workspace import pending_expert_invitations
+
+            invitation = (
+                pending_expert_invitations(request.user.email)
+                .filter(partner_program=program)
+                .values_list("pk", flat=True)
+                .first()
+            )
+            if invitation is not None:
+                data["pending_expert_invitation_id"] = invitation
         if request.user.is_authenticated and not (
             program.launch_managed and program.draft
         ):

@@ -28,8 +28,11 @@
         {% endfor %}
       </ul>
     {% endif %}
-    <form method="post">
+    <form method="post" action="{{ confirm_url }}">
       {% csrf_token %}
+      {% for participant in preview.participants %}
+        <input type="hidden" name="registration" value="{{ participant.id }}">
+      {% endfor %}
       <input type="hidden" name="preview_token" value="{{ preview.preview_token }}">
       <button type="submit" class="button default">Удалить регистрации</button>
       <a href="{{ list_url }}">Отмена</a>

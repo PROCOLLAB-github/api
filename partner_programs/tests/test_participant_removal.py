@@ -205,7 +205,7 @@ class ProgramParticipantRemovalTests(TestCase):
             ([self.other_profile.pk], 409),
             ([self.ids[0], self.ids[0]], 400),
             ([], 400),
-            (list(range(1, 27)), 400),
+            (list(range(1, 502)), 400),
         ):
             response = self.api.post(
                 self.base + "preview/", {"registration_ids": ids}, format="json"
@@ -216,6 +216,44 @@ class ProgramParticipantRemovalTests(TestCase):
         self.assertEqual(self.apply(token).status_code, 409)
         self.program.managers.remove(self.outside)
         self.assertEqual(self.apply(token).status_code, 403)
+
+    def test_full_selection_uses_one_proof_and_preserves_every_other_answer(self):
+        ids = [10**15 + i for i in range(500)]
+        PartnerProgramUserProfile.objects.bulk_create([
+            PartnerProgramUserProfile(pk=pk, partner_program=self.program, user=None,
+                                      partner_program_data={"old": "Ответ"})
+            for pk in ids
+        ])
+        preview = self.get_preview(ids)
+        self.assertEqual(preview["participant_count"], 500)
+        token = preview["preview_token"]
+        self.assertGreater(len(token), 4000)
+        self.assertEqual(self.apply(token, ids[:-1]).status_code, 409)
+        self.assertEqual(self.apply(token, ids).data, {"removed": 500})
+        self.staying.refresh_from_db()
+        self.assertEqual(self.staying.partner_program_data, {"old": "Сохранится"})
+
+    def test_admin_large_selection_renders_preview_before_applying(self):
+        admin = Client()
+        admin.force_login(self.manager)
+        ids = [
+            PartnerProgramUserProfile.objects.create(
+                partner_program=self.program, user=None, partner_program_data={}
+            ).pk
+            for _ in range(54)
+        ]
+        preview = admin.post(reverse(LIST_URL), {
+            "action": "preview_registration_removal", "_selected_action": ids, "index": "0",
+        })
+        self.assertContains(preview, 'name="registration"', count=len(ids))
+        self.assertEqual(PartnerProgramUserProfile.objects.filter(pk__in=ids).count(), len(ids))
+        confirm_url = reverse(REMOVAL_URL, args=[self.program.pk])
+        self.assertContains(preview, f'action="{confirm_url}"')
+        applied = admin.post(confirm_url, {
+            "registration": ids, "preview_token": preview.context["preview"]["preview_token"],
+        })
+        self.assertEqual(applied.status_code, 302)
+        self.assertFalse(PartnerProgramUserProfile.objects.filter(pk__in=ids).exists())
 
     def test_admin_action_requires_csrf_and_new_preview_after_answer_changes(self):
         client = Client(enforce_csrf_checks=True)

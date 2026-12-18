@@ -63,21 +63,32 @@ class RegistrationRemovalAdminMixin:
         programs = {program_id for _, program_id in rows}
         if len(programs) != 1 or len(rows) > service.MAX_REGISTRATIONS:
             self.message_user(
-                request, "Выберите до 25 регистраций одной программы.", level=messages.ERROR
+                request,
+                f"Выберите до {service.MAX_REGISTRATIONS} регистраций одной программы.",
+                level=messages.ERROR,
             )
             return None
-        return redirect(_removal_url(programs.pop(), [pk for pk, _ in rows]))
+        program_id = programs.pop()
+        ids = [pk for pk, _ in rows]
+        # Large selections do not fit in the URL. Render the same preview
+        # directly and submit ids with the signed proof in the POST body.
+        if len(ids) > 25:
+            return self._registration_removal(request, program_id, selection=ids)
+        return redirect(_removal_url(program_id, ids))
 
     @method_decorator(_russian_admin)
     @method_decorator(require_http_methods(["GET", "HEAD", "POST"]))
     def remove_registrations_view(self, request, program_id):
+        return self._registration_removal(request, program_id)
+
+    def _registration_removal(self, request, program_id, *, selection=None):
         if not self.has_view_or_change_permission(request):
             raise PermissionDenied("У вас нет доступа к регистрациям участников.")
         list_query = urlencode({"partner_program__id__exact": program_id})
         list_url = f"{reverse(LIST_URL)}?{list_query}"
         error, status, preview = "", 200, None
         try:
-            values = request.GET.getlist("registration")
+            values = selection or request.GET.getlist("registration") or request.POST.getlist("registration")
             try:
                 ids = service.registration_ids([int(value) for value in values])
             except ValueError as exc:
@@ -86,10 +97,10 @@ class RegistrationRemovalAdminMixin:
                 program = managed_program(program_id, request.user)
                 action_url = solution_management_url(program, "registration")
                 return redirect(f"{action_url}?{urlencode([('registration', pk) for pk in ids])}")
-            if request.method == "POST":
+            if request.method == "POST" and selection is None:
                 try:
                     token = request.POST.get("preview_token", "")
-                    if not token or len(token) > 4000:
+                    if not token or len(token) > service.MAX_PREVIEW_TOKEN_LENGTH:
                         raise service.RemovalConflict()
                     result = service.apply_removal(program_id, request.user, ids, token)
                 except service.RemovalConflict as exc:
@@ -110,6 +121,7 @@ class RegistrationRemovalAdminMixin:
                 "title": "Удалить регистрации участников",
                 "list_url": list_url,
                 "preview": preview,
+                "confirm_url": reverse(REMOVAL_URL, args=[program_id]),
                 "error": error,
             },
             status=status,

@@ -91,9 +91,49 @@ class ProgramManagementAccessTests(TestCase):
         self.assertEqual(detail.status_code, 200)
         self.assertIs(detail.data["is_user_manager"], False)
         self.assertIs(detail.data["is_user_member"], False)
-        self.assertEqual(set(detail.data), set(public.data))
+        management_fields = {
+            "draft", "program_format", "is_competitive", "datetime_started", "datetime_finished",
+        }
+        self.assertEqual(set(detail.data), set(public.data) | management_fields)
+        self.assertTrue(management_fields.isdisjoint(public.data))
         for field in ("description", "links", "welcome_acknowledged_at"):
             self.assertNotIn(field, detail.data)
         self.assertIs(detail.data.get("can_manage_program", False), True)
         news = client.post(f"/programs/{self.legacy.pk}/news/", {}, format="json")
         self.assertEqual(news.status_code, 403)
+
+    def test_legacy_management_header_matches_settings_without_granting_news_access(self):
+        client = APIClient()
+        client.force_authenticate(self.staff_with_change)
+        path = f"/programs/{self.legacy.pk}/"
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.legacy.draft = draft
+                self.legacy.save(update_fields=["draft"])
+                detail = client.get(path)
+                self.assertEqual(detail.status_code, 200)
+                self.assertIs(detail.data["draft"], draft)
+                self.assertEqual(detail.data["datetime_finished"], self.legacy.datetime_finished)
+                self.assertEqual(detail.data["is_competitive"], self.legacy.is_competitive)
+                self.assertIs(detail.data["is_user_manager"], False)
+                self.assertIs(detail.data["can_manage_program"], True)
+
+    def test_pending_expert_invitation_is_scoped_to_program_recipient_and_expiry(self):
+        from project_rates.models import ExpertInvitation
+
+        client = APIClient()
+        invite = ExpertInvitation.objects.create(
+            partner_program=self.legacy, email=self.participant.email,
+            expires_at=timezone.now() + timezone.timedelta(days=1), token_digest="a" * 64,
+        )
+        key = "pending_expert_invitation_id"
+        path = f"/programs/{self.legacy.pk}/"
+        self.assertNotIn(key, client.get(path).data)
+        client.force_authenticate(self.manager)
+        self.assertNotIn(key, client.get(path).data)
+        client.force_authenticate(self.participant)
+        self.assertEqual(client.get(path).data[key], invite.pk)
+        self.assertNotIn(key, client.get(f"/programs/{self.launched.pk}/").data)
+        invite.expires_at = timezone.now() - timezone.timedelta(days=1)
+        invite.save(update_fields=["expires_at"])
+        self.assertNotIn(key, client.get(path).data)

@@ -25,7 +25,9 @@ from projects.models import Collaborator, Project
 logger = logging.getLogger(__name__)
 SIGNING_SALT = "organizer-registration-removal-v1"
 PREVIEW_MAX_AGE = 600
-MAX_REGISTRATIONS = 25
+MAX_REGISTRATIONS = 500
+# Signed JSON includes up to 500 decimal BigAutoField ids, base64 encoded.
+MAX_PREVIEW_TOKEN_LENGTH = 16_000
 MAX_REGISTRATION_ID = (1 << 63) - 1
 
 
@@ -52,7 +54,7 @@ def registration_ids(ids):
         or len(set(ids)) != len(ids)
         or any(type(value) is not int or not 1 <= value <= MAX_REGISTRATION_ID for value in ids)
     ):
-        raise ValidationError({"detail": "Выберите до 25 разных регистраций одной программы."})
+        raise ValidationError({"detail": f"Выберите до {MAX_REGISTRATIONS} разных регистраций одной программы."})
     return sorted(ids)
 
 
