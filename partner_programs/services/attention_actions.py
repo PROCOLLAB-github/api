@@ -129,6 +129,7 @@ def recipient_targets(program, category, rows):
         .filter(
             project_id__in=links,
             project_submitted=True,
+            project__draft=False,
             is_completed=False,
             expert__programs=program.pk,
         )

@@ -59,6 +59,7 @@ def annotated_assignment_queryset(program_id=None):
         is_completed=Case(
             When(
                 project_submitted=True,
+                project__draft=False,
                 criteria_total__gt=0,
                 criteria_scored__gte=F("criteria_total"),
                 then=Value(True),
@@ -69,12 +70,13 @@ def annotated_assignment_queryset(program_id=None):
     )
 
 
-def assignment_rows(program_id):
-    """One SELECT with shared completion and only safe assignment DTO fields."""
+def assignment_rows(program_id, *, exclude_drafts=False):
+    """Live queues omit drafts, while historical details and reports retain their assignments."""
+    assignments = annotated_assignment_queryset(program_id)
+    if exclude_drafts:
+        assignments = assignments.filter(project__draft=False)
     return (
-        annotated_assignment_queryset(program_id)
-        .order_by("pk")
-        .values(
+        assignments.order_by("pk").values(
             "id",
             "expert_id",
             "expert__user_id",
@@ -83,6 +85,7 @@ def assignment_rows(program_id):
             "expert__user__avatar",
             "project_id",
             "project__name",
+            "project__draft",
             "datetime_created",
             "criteria_total",
             "criteria_scored",
@@ -100,7 +103,7 @@ def build_assignment(row, *, now):
     для статуса, но не входят в контракт списка или детализации оценки.
     """
     total, scored = row["criteria_total"], row["criteria_scored"]
-    if not row["project_submitted"]:
+    if not row["project_submitted"] or row["project__draft"]:
         status = "not_ready"
     elif row["is_completed"]:
         status = "completed"
@@ -139,9 +142,12 @@ def build_assignment(row, *, now):
     }
 
 
-def build_assignments(program_id, *, now=None):
+def build_assignments(program_id, *, now=None, exclude_drafts=False):
     now = now if now is not None else timezone.now()
-    return [build_assignment(row, now=now) for row in assignment_rows(program_id)]
+    return [
+        build_assignment(row, now=now)
+        for row in assignment_rows(program_id, exclude_drafts=exclude_drafts)
+    ]
 
 
 def build_assignment_scores(program_id, assignment):

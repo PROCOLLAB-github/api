@@ -1,8 +1,15 @@
 from django.db.models import Q
 
 
+SUBMITTED_PROJECT = Q(submitted=True, project__draft=False)
+
+
 def submission_eligible_links(links):
     return links.filter(Q(submitted=True) | Q(partner_program__is_competitive=False))
+
+
+def scoring_eligible_links(links):
+    return submission_eligible_links(links).filter(project__draft=False)
 
 
 def has_required_submission(program, submitted):

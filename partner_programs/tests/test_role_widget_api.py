@@ -189,6 +189,14 @@ class ProgramRoleWidgetTests(TestCase):
             project=project, user=experts[1], criteria=criteria[1], value="0"
         )
         self.assertEqual(self.widget(self.member)["participant"]["stage"], "evaluated")
+        project.draft = True
+        project.save(update_fields=["draft"])
+        self.assertEqual(self.widget(self.member)["participant"]["stage"], "submitted")
+        self.assertEqual(self.widget(experts[0])["expert"]["assigned"], 0)
+        self.assertEqual(self.widget(experts[0])["expert"]["remaining"], 0)
+        project.draft = False
+        project.save(update_fields=["draft"])
+        self.assertEqual(self.widget(self.member)["participant"]["stage"], "evaluated")
         link.submitted = False
         link.save(update_fields=["submitted"])
         self.assertEqual(self.widget(experts[0])["expert"]["remaining"], 1)

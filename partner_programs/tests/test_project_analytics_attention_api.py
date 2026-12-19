@@ -8,6 +8,7 @@ from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.test import APIClient
 
@@ -364,6 +365,89 @@ class ProjectsAwaitingEvaluationTests(ProjectAnalyticsAttentionFixture, TestCase
         self.assertIsNone(payload["evaluation_status"]["required_evaluators"])
         self.assertEqual(payload["solution_funnel"]["evaluated"], 1)
         self.assertEqual(self.get(AWAITING)["count"], 0)
+
+    def test_submitted_drafts_are_in_funnel_but_not_in_evaluation_queue(self):
+        awaiting = self.work(name="Ready and waiting")
+        scored = self.work(name="Ready and scored")
+        self.assignment(scored)
+        self.score(scored)
+        draft = self.work(name="Submitted draft", draft=True)
+        self.assignment(draft)
+        scored_draft = self.work(name="Submitted draft with saved scores", draft=True)
+        saved_assignment = self.assignment(scored_draft)
+        self.score(scored_draft)
+        PartnerProgram.objects.filter(pk=self.program.pk).update(
+            required_evaluators=3,
+            datetime_evaluation_ends=timezone.now() + timedelta(days=1),
+        )
+
+        for distributed, expected in ((True, [awaiting, scored]), (False, [awaiting])):
+            with self.subTest(distributed=distributed):
+                if not distributed:
+                    self.set_open_mode()
+                overview = self.overview()
+                self.assertEqual(overview["solution_funnel"]["submitted"], 4)
+                self.assertEqual(overview["cases"]["without_case"]["submitted"], 4)
+                self.assertEqual(self.get(NOT_SUBMITTED)["count"], 0)
+                projects = overview["evaluation_status"]["projects"]
+                self.assertEqual(projects["submitted"], 2)
+                self.assertEqual(projects["awaiting_evaluation"], 1)
+                self.assertEqual(projects["partially_evaluated"], int(distributed))
+                self.assertEqual(projects["evaluated"], int(not distributed))
+                self.assertEqual(overview["attention"]["projects_awaiting_evaluation"], len(expected))
+                self.assertEqual(
+                    [row["program_project_id"] for row in self.get(AWAITING)["results"]],
+                    [link.pk for link in expected],
+                )
+                self.assertEqual(overview["evaluation_status"]["assignments"]["total"], 1)
+                self.assertEqual(len(self.get("project-analytics-assignments")), 1)
+                self.assertEqual(overview["attention"]["delayed_experts"], {"total": 0, "items": []})
+
+        historical_detail = self.client.get(reverse(
+            "partner_programs:project-analytics-assignment-scores",
+            kwargs={"program_id": self.program.pk, "assignment_id": saved_assignment.pk},
+        ))
+        self.assertEqual(historical_detail.status_code, 200)
+        self.assertEqual(historical_detail.data["status"], "not_ready")
+        self.assertTrue(historical_detail.data["project_submitted"])
+        self.assertIsNotNone(historical_detail.data["project_submitted_at"])
+        self.assertIsNone(historical_detail.data["waiting_since"])
+        self.assertTrue(all(score["is_scored"] for score in historical_detail.data["scores"]))
+
+        ranking = self.client.get(reverse("partner_programs:management-results", args=[self.program.pk]))
+        self.assertEqual(ranking.status_code, 200, ranking.data)
+        rows = [row for group in ranking.data["groups"] for row in group["projects"]]
+        self.assertEqual({row["id"] for row in rows}, {awaiting.pk, scored.pk})
+        partial = next(row for row in rows if row["id"] == scored.pk)
+        self.assertEqual((partial["completed"], partial["required"], partial["place"]), (1, 3, None))
+
+        distribution = self.client.get(reverse("partner_programs:management-experts", args=[self.program.pk]))
+        self.assertEqual(distribution.status_code, 200, distribution.data)
+        self.assertEqual(
+            {row["program_link_id"] for row in distribution.data["projects"]},
+            {awaiting.pk, scored.pk},
+        )
+        expert = next(row for row in distribution.data["experts"] if row["id"] == self.expert.expert.pk)
+        self.assertEqual((expert["assigned"], expert["completed"], expert["remaining"]), (1, 1, 0))
+
+        allocation = self.client.post(
+            reverse("partner_programs:management-expert-allocation", args=[self.program.pk]),
+            {"expert_ids": [self.expert.expert.pk]},
+            format="json",
+        )
+        self.assertEqual(allocation.status_code, 200, allocation.data)
+        self.assertEqual({row["project_id"] for row in allocation.data["assignments"]}, {awaiting.project_id})
+        self.assertEqual(allocation.data["load"][0]["before"], 0)
+        self.assertEqual(allocation.data["load"][0]["assigned_before"], 1)
+
+        project_detail = self.client.get(reverse(
+            "partner_programs:management-project-evaluation",
+            args=[self.program.pk, scored_draft.pk],
+        ))
+        self.assertEqual(project_detail.status_code, 200, project_detail.data)
+        self.assertTrue(project_detail.data["submitted"])
+        self.assertEqual(project_detail.data["result"]["completed"], 1)
+        self.assertIsNone(project_detail.data["result"]["place"])
 
     def test_distributed_reasons_and_completion_parity_with_assignment_list(self):
         no_assignments = self.work(name="No assignments")

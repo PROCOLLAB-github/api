@@ -60,7 +60,7 @@ def expert_widget_metrics(program, user):
         return {"mode": mode, "assigned": None, "remaining": None}
     counts = (
         annotated_assignment_queryset(program.pk)
-        .filter(expert__user_id=user.pk)
+        .filter(expert__user_id=user.pk, project__draft=False)
         .aggregate(
             assigned=Count("pk"),
             remaining=Count("pk", filter=Q(is_completed=False)),
@@ -132,6 +132,8 @@ def participant_widget_metrics(program, user):
     if program.is_competitive:
         if not link.submitted:
             result["stage"] = "not_submitted"
+        elif link.status == "not_applicable":
+            result["stage"] = "submitted"
         elif link.status == "evaluated":
             result["stage"] = "evaluated"
         elif (link.assignments_total or 0) > 0 or ProjectScore.objects.filter(

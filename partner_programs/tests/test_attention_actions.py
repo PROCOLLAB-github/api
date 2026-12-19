@@ -32,6 +32,7 @@ from partner_programs.tests.helpers import (
     create_program_member,
 )
 from project_rates.tests.helpers import create_rate_expert
+from projects.models import Project
 
 VISITS = "participants-without-visit"
 TEAMS = "participants-without-team"
@@ -321,6 +322,26 @@ class AttentionActionsTests(AttentionAnalyticsTestCase):
         self.assertEqual(notice.recipient_id, self.expert.pk)
         self.assertIn("Keep", notice.text)
         self.assertNotIn("Complete later", notice.text)
+
+    def test_submitted_drafts_are_excluded_at_preview_and_confirmation(self):
+        draft = self.work(name="Already draft", draft=True)
+        stale = self.work(name="Draft after preview")
+        ready = self.work(name="Retained work")
+        for link in (draft, stale, ready):
+            self.assignment(link)
+
+        draft_preview = self.preview(self.selection([draft.pk]), WORKS)
+        self.assertEqual(draft_preview["selected_count"], 0)
+        self.assertEqual(draft_preview["recipient_count"], 0)
+        preview = self.preview(category=WORKS)
+        self.assertEqual(preview["selected_count"], 2)
+        Project.objects.filter(pk=stale.project_id).update(draft=True)
+
+        self.confirm(preview, WORKS)
+        notice = ProgramAttentionReminder.objects.get()
+        self.assertIn(ready.project.name, notice.text)
+        self.assertNotIn(draft.project.name, notice.text)
+        self.assertNotIn(stale.project.name, notice.text)
 
     def test_reassigned_work_does_not_leak_into_message_for_retained_assignment(self):
         first_work, second_work = self.work(name="Removed assignment"), self.work(

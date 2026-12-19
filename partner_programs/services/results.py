@@ -12,7 +12,7 @@ from project_rates.evaluation_math import assign_places, evaluation_totals
 from project_rates.models import Criteria, ProjectExpertAssignment, ProjectScore
 from project_rates.project_scoring import (
     has_required_submission,
-    submission_eligible_links,
+    scoring_eligible_links,
 )
 
 
@@ -62,7 +62,7 @@ def results_data(program, query, *, project_link_id=None):
         raise serializers.ValidationError({"case_name": "Выберите существующий кейс."})
     links_query = project_case_links(program, field=field)
     links_query = (
-        submission_eligible_links(links_query).filter(project__draft=False)
+        scoring_eligible_links(links_query)
         if project_link_id is None
         else links_query.filter(pk=project_link_id)
     )

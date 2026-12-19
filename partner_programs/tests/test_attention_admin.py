@@ -117,6 +117,23 @@ class ProgramAttentionAdminTests(ProjectAnalyticsAttentionFixture, TestCase):
         self.assertEqual(self.post("preview", VISITS).status_code, 400)
         self.assertFalse(ProgramAttentionReminderBatch.objects.exists())
 
+    def test_submitted_draft_is_absent_from_waiting_list_export_and_preview(self):
+        draft = self.work(name="Hidden submitted draft", draft=True)
+        ready = self.work(name="Ready work")
+        self.assignment(draft)
+        self.assignment(ready)
+
+        page = self.client.get(self.path, {"category": WORKS})
+        self.assertContains(page, ready.project.name)
+        self.assertNotContains(page, draft.project.name)
+        export = self.post("export", WORKS, mode="all")
+        self.assertEqual(export.status_code, 200)
+        rows = list(load_workbook(io.BytesIO(export.content)).active.values)
+        self.assertEqual([row[0] for row in rows[1:]], [ready.pk])
+        preview = self.post("preview", WORKS, mode="all")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(preview.context["preview"]["selected_count"], 1)
+
     def test_admin_rejects_mixed_assigned_and_unassigned_works(self):
         assigned, unassigned = self.work(), self.work()
         self.assignment(assigned)
