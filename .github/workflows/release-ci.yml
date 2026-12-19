@@ -1,280 +1,195 @@
-name: Release Prod
-
+name: Production Docker cache recovery for API 936
 on:
-  release:
-    types: [ published ]
   workflow_dispatch:
     inputs:
-      image_tag:
-        description: Docker image tag to build and deploy
+      confirm:
+        description: Restrict to unused recoverable local API images for release 936
         required: true
         type: string
-      deploy_ref:
-        description: Git ref or tag to checkout on the server
-        required: true
-        type: string
-
+permissions:
+  contents: read
+  packages: read
+concurrency:
+  group: prod-program-management-disk-936-20261219
+  cancel-in-progress: false
 jobs:
-  prepare:
-    name: Resolve Release Ref
+  recover:
+    if: github.ref == 'refs/heads/ops/prod-program-management-disk-936-20261219' && inputs.confirm == 'recover-936' && github.run_attempt == 1
     runs-on: ubuntu-latest
-    outputs:
-      image_tag: ${{ steps.vars.outputs.image_tag }}
-      deploy_ref: ${{ steps.vars.outputs.deploy_ref }}
+    timeout-minutes: 15
     steps:
-      - name: Validate registration request recipients
-        env:
-          REQUEST_EMAILS: ${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}
-        run: |
-          address='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
-          list="^${address}(,${address})*$"
-          if ! [[ "$REQUEST_EMAILS" =~ $list ]]; then
-            echo '::error::Configure PROGRAM_REGISTRATION_REQUEST_EMAILS with a nonempty comma-separated list.'
-            exit 1
-          fi
-      - name: Resolve image tag and deploy ref
-        id: vars
-        run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            image_tag='${{ github.event.release.tag_name }}'
-            deploy_ref='${{ github.event.release.tag_name }}'
-          else
-            image_tag='${{ github.event.inputs.image_tag }}'
-            deploy_ref='${{ github.event.inputs.deploy_ref }}'
-          fi
-
-          if [ -z "$image_tag" ]; then
-            echo "IMAGE_TAG is empty" >&2
-            exit 1
-          fi
-
-          if [ -z "$deploy_ref" ]; then
-            echo "DEPLOY_REF is empty" >&2
-            exit 1
-          fi
-
-          echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
-          echo "deploy_ref=$deploy_ref" >> "$GITHUB_OUTPUT"
-
-  test:
-    name: Tests
-    runs-on: ubuntu-latest
-    needs: [ prepare ]
-    steps:
-      - uses: actions/checkout@v3
-        with:
-          ref: ${{ needs.prepare.outputs.deploy_ref }}
-
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v4
-        with:
-          python-version: 3.11
-
-      - name: cache poetry install
-        uses: actions/cache@v4
-        with:
-          path: ~/.local
-          key: poetry-1.2.2-0
-
-      - uses: snok/install-poetry@v1
-        with:
-          version: 1.2.2
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: cache deps
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: .venv
-          key: pydeps-${{ hashFiles('**/poetry.lock') }}
-
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fontconfig poppler-utils
-          poetry install
-          poetry run python -m pip install -r requirements-test.txt
-
-      - run: poetry run pip install setuptools
-
-      - name: Run tests
-        run: poetry run python manage.py test
-        env:
-          DEBUG: True
-          NEXTGEN_SURFACE_ENABLED: True
-          PROGRAM_SOLUTIONS_ENABLED: "True"
-
-  build:
-    name: Build Image
-    runs-on: ubuntu-latest
-    needs: [ prepare, test ]
-    outputs:
-      image_tag: ${{ needs.prepare.outputs.image_tag }}
-      deploy_ref: ${{ needs.prepare.outputs.deploy_ref }}
-    steps:
-      - name: "Checkout repository"
-        uses: actions/checkout@v3
-        with:
-          ref: ${{ needs.prepare.outputs.deploy_ref }}
-
-      - name: "Set up QEMU"
-        uses: docker/setup-qemu-action@v3
-
-      - name: "Set up Docker Buildx"
-        uses: docker/setup-buildx-action@v3
-
-      - name: "Login to GitHub Registry"
-        uses: docker/login-action@v3
+      - name: Authenticate immutable registry lookups
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Docker meta
-        id: meta
-        uses: docker/metadata-action@v5
+      - name: Verify the candidate images can be restored by digest
+        id: manifests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          available=()
+          while read -r tag digest; do
+            if timeout 25 docker manifest inspect "ghcr.io/procollab-github/api@$digest" >/dev/null 2>&1; then
+              available+=("$tag")
+              printf 'REMOTE_MANIFEST_AVAILABLE=%s\n' "$tag"
+            else
+              printf 'SKIP_UNVERIFIED_MANIFEST=%s\n' "$tag"
+            fi
+          done <<'CANDIDATES'
+          prod-project-leader-1cc0ffb sha256:fb598bc644c84b5996912abd1ce84fa717ce9d7836da8a88e535a3ee60b33c5c
+          prod-feed-categories-370dd40fc41d sha256:b1aef7b6926686269a71943d775d4e8381abfb85a279fff844248ccc962b8a01
+          prod-program-participants-18955cdc551a sha256:2b205b72d57e65f958c03ea63b5c6194535dc58c8435921866dc6f15c0990efc
+          prod-participant-export-queue-6d543407ecd2 sha256:f77a90b1e5b98f25c5714b64587b519f3979b8064fad6b0efe2cafd7b7b04ce2
+          prod-program-overview-2ba2c61e6890 sha256:ec04a0ac5159c29366e0c7227fca1b7c744e70c766be30857fdbc99859df4df2
+          prod-program-projects-c88e54a6db7c sha256:7240ba9e1197ceb6ed92a8c382588f65a928756e3f1045b7ec56898fbe824cfd
+          prod-program-evaluation-d46224cdb78c sha256:95c76cf92fc9116bbbc5753504e72b5e6f938a73ed67d129ec9a7bbab48f99b1
+          prod-program-certificates-9cba588960d3 sha256:0043d9a73b371a9ad9cac08b98159241ee2c457ee87f69da01fd7fcad1010330
+          prod-program-launch-b7f8d4f7795a sha256:106d04a04b5ab7e8cb32dcd91901a7c9705d6d63db24df806f6c03c4d2d74fdf
+          prod-program-materials-7a65bb5188a6 sha256:6fb17cb94bc0da4e33c8f5ed63d93f09db769c3758e90956dfe3b46a83138a2e
+          prod-program-organizers-6c152183d67 sha256:da9f27183233907d9d3e67ff6c43cfb21e90cbd72563234d587cd0e7bf160311
+          prod-organizers-admin-csrf-0549049eb28 sha256:4826e7f54ee27e82f173e022f50ebb1a3c24149417cdca1eafaef13c8a0286d0
+          prod-native-registration-20261206-1f85ee6 sha256:8412ee135f13abae0dd733181b57f8bb141d278d1e1b48cde50cb355770b8fe1
+          prod-program-guides-20261206-b51dd8d sha256:c5552eaf385e683e56ed0c8e3b2ffd801f939f4f381bb2a27fa334308b801396
+          prod-external-forms-20261207-fa0392c sha256:b5e1559ae2769a4d13e748186c19fbc319cf2b729c0847312395f372cd1fb68c
+          prod-registration-notices-cc8831f sha256:38fe8eaddcc745621d7de11a22519e60fd8e2b908583ed52c0fa723985655746
+          prod-project-fields-903e88e sha256:b4be33aed818f0490c14b14a74c5ebae8e13d944ac4b1d1e41eea3b6de659977
+          prod-project-case-be9ce50 sha256:9f660e98f6d998749d4ebf8fd8134fc5467261c5f7b0c929b79721a095dd4520
+          prod-manual-submit-e86f975 sha256:d0653fc6cba27b4b45f8ea9a79c5e5c2904a098a4ec3d163c84b82748cfe938d
+          prod-project-detach-a5dae01 sha256:b07cfae2d6f26185bf132344673f167286d56d67488cbd4dcec119c421e3c3a7
+          prod-participant-removal-ea8a027 sha256:f080e89e7977acf136e9a39f56d909535be47d664a45eb84f32fdb4dc1aa517d
+          prod-program-form-parity-7ae6b3a sha256:a16bfbdb51a64a252d8918bc4db2d2ea52d46ed1e439909a9fb91c9ce177731e
+          prod-program-projects-excel-19029b3 sha256:e9bf25408fbb5ccee30edc3d6c8dca95f2d7830ea9eb55fa6f95c1ced870c340
+          prod-program-migration-compat-9ee9bfc sha256:221f28ce2aaf6564188ead403bd6183c51b406b71d4b4205440250dd4cf45dc1
+          prod-program-ui-parity-df64095 sha256:fec61e61ab3eb4c31d27969a83ea7cf75a4480087945b0dc6923c76f9616a936
+          CANDIDATES
+          test "${#available[@]}" -gt 0
+          printf 'available=%s\n' "${available[*]}" >> "$GITHUB_OUTPUT"
+      - name: Evict only unused, recoverable cache entries
+        uses: garygrossgarten/github-action-ssh@3d6a341d282a92d2253ba26640fcc44f1a38ce92
         with:
-          images: ghcr.io/procollab-github/api
-          tags: |
-            type=raw,value=${{ needs.prepare.outputs.image_tag }}
-      - name: Build and push container
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: Dockerfile
-          push: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-  deploy:
-      name: Deploy
-      runs-on: ubuntu-latest
-      needs: [ prepare, build ]
-      steps:
-        - name: Deploy to server
-          uses: garygrossgarten/github-action-ssh@release
-          with:
-            host: ${{ secrets.SERVER_HOST }}
-            username: ${{ secrets.SERVER_USER }}
-            password: ${{ secrets.SERVER_PASSWORD }}
-            command: |
-              set -eu
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          command: |
+            bash -se <<'DISK_RECOVERY'
+            set -Eeuo pipefail
+            test '${{ github.run_attempt }}' = 1
+            python3 -I - '${{ steps.manifests.outputs.available }}' <<'CACHE'
+            import json
+            import shutil
+            import subprocess
+            import sys
+            from pathlib import Path
 
-              export IMAGE_TAG="${{ needs.prepare.outputs.image_tag }}"
-              export DEPLOY_REF="${{ needs.prepare.outputs.deploy_ref }}"
-              echo "Deploying IMAGE_TAG=${IMAGE_TAG} from DEPLOY_REF=${DEPLOY_REF}"
+            def docker(*args):
+                return subprocess.check_output(['docker', *args], text=True).strip()
 
-              if [ "$(id -un)" = "app" ]; then
-                git -C /home/app/procollab-backend fetch --all --tags --prune
-                git -C /home/app/procollab-backend checkout --detach "${DEPLOY_REF}"
-                git -C /home/app/procollab-backend rev-parse HEAD
-              else
-                sudo -u app git -C /home/app/procollab-backend fetch --all --tags --prune
-                sudo -u app git -C /home/app/procollab-backend checkout --detach "${DEPLOY_REF}"
-                sudo -u app git -C /home/app/procollab-backend rev-parse HEAD
-              fi
+            def containers():
+                return [
+                    docker('inspect', '-f', '{{.Id}} {{.Image}} {{.State.Status}} {{.State.StartedAt}}', identifier)
+                    for identifier in docker('ps', '-aq', '--no-trunc').splitlines()
+                ]
 
-              cd /home/app/procollab-backend
-              rm -f .env
-              touch .env
+            if not __debug__:
+                raise RuntimeError('Safety checks must be enabled')
+            repository = 'ghcr.io/procollab-github/api'
+            current = repository + ':prod-program-management-312fa99'
+            base_images = {
+                repository + ':prod-program-management-312fa99': 'sha256:01bf2b039264ce964c1815803dbfa0b0616c664cfd84f7dffb92f78a17fbf5b0',
+                repository + ':prod-program-management-17c6346': 'sha256:340f5d5dc77e35a43af74a84a9112ef8643e2278c6efe91efd7c3fd891a4bedc',
+                repository + ':prod-program-analytics-quota-a3db8d6': 'sha256:a107b73754f87b7f0cd3d05701dcf7046d05ad58014f4f7b0b4497645594f12b',
+            }
+            for tag, identifier in base_images.items():
+                assert docker('image', 'inspect', '-f', '{{.Id}}', tag) == identifier
+            for service in ('web', 'celerys'):
+                identifier = docker('ps', '-q', '--filter', 'label=com.docker.compose.project=prod',
+                                   '--filter', 'label=com.docker.compose.service=' + service)
+                assert identifier and '\n' not in identifier
+                assert docker('inspect', '-f', '{{.Config.Image}}', identifier) == current
+                assert docker('inspect', '-f', '{{.Image}}', identifier) == base_images[current]
+                assert docker('inspect', '-f', '{{.State.Status}}', identifier) == 'running'
+            protected = set(base_images.values())
+            backup_root = Path('/var/backups/procollab-prod-analytics-cover')
+            if backup_root.is_dir() and not backup_root.is_symlink():
+                for kind in ('web.json', 'celerys.json', 'web-after.json', 'celerys-after.json'):
+                    for report in backup_root.glob('*/' + kind):
+                        if not report.is_symlink() and not report.parent.is_symlink() and report.stat().st_size < 8192:
+                            protected.add(json.loads(report.read_text())['image_id'])
+            candidates = [
+                ('sha256:2904fea68af727f63f7e436e5bff5215675e1704d4357b30ee6b6bec29c4fb10', 'prod-project-leader-1cc0ffb', 'sha256:fb598bc644c84b5996912abd1ce84fa717ce9d7836da8a88e535a3ee60b33c5c'),
+                ('sha256:cb5a1e10c5567b3c4201c330d91e90f98ccfa4935cac2b716c693eca0d43d682', 'prod-feed-categories-370dd40fc41d', 'sha256:b1aef7b6926686269a71943d775d4e8381abfb85a279fff844248ccc962b8a01'),
+                ('sha256:0c0c9ae09342ba20e623b9dc8e236308422a0781414918d14b33c29e978140a8', 'prod-program-participants-18955cdc551a', 'sha256:2b205b72d57e65f958c03ea63b5c6194535dc58c8435921866dc6f15c0990efc'),
+                ('sha256:c878e8762dd788cf659ab26ff5b3ad6776092b4080861fd34d0a3d15c9c8977d', 'prod-participant-export-queue-6d543407ecd2', 'sha256:f77a90b1e5b98f25c5714b64587b519f3979b8064fad6b0efe2cafd7b7b04ce2'),
+                ('sha256:41818100a8ec3281d0fe9dbea92586d380c3c2481cdaf31e85631f19428e7a32', 'prod-program-overview-2ba2c61e6890', 'sha256:ec04a0ac5159c29366e0c7227fca1b7c744e70c766be30857fdbc99859df4df2'),
+                ('sha256:18b9b042aa335db6e55b55823f149eabce51897d932069057ea70796b0d9924c', 'prod-program-projects-c88e54a6db7c', 'sha256:7240ba9e1197ceb6ed92a8c382588f65a928756e3f1045b7ec56898fbe824cfd'),
+                ('sha256:c3e2c5aafa1022b7021ebfcf7218b2c7978600e04dcc499f1757e8b8be3f33a8', 'prod-program-evaluation-d46224cdb78c', 'sha256:95c76cf92fc9116bbbc5753504e72b5e6f938a73ed67d129ec9a7bbab48f99b1'),
+                ('sha256:d8bbd224812981d24d6cf3bb13a86372f8075b643f7ef5b52b6e702e4e6eb504', 'prod-program-certificates-9cba588960d3', 'sha256:0043d9a73b371a9ad9cac08b98159241ee2c457ee87f69da01fd7fcad1010330'),
+                ('sha256:04302487458be8c23fd8122ed97bfc5c94a4182ba161106f25fd3f6583293d3e', 'prod-program-launch-b7f8d4f7795a', 'sha256:106d04a04b5ab7e8cb32dcd91901a7c9705d6d63db24df806f6c03c4d2d74fdf'),
+                ('sha256:0e5a091e7d14c056009cc0317b91a113bc54417a99e357d93c1fbf39f5887a46', 'prod-program-materials-7a65bb5188a6', 'sha256:6fb17cb94bc0da4e33c8f5ed63d93f09db769c3758e90956dfe3b46a83138a2e'),
+                ('sha256:c97e1daa1f4082d7bd5ad1142b6f957c83ba6cdb0a19efe7c30aacbfca39762a', 'prod-program-organizers-6c152183d67', 'sha256:da9f27183233907d9d3e67ff6c43cfb21e90cbd72563234d587cd0e7bf160311'),
+                ('sha256:532a2b83ac18ec3c506f6141a4d3c20da8e9d255a98348dde8ecf986e9ae3675', 'prod-organizers-admin-csrf-0549049eb28', 'sha256:4826e7f54ee27e82f173e022f50ebb1a3c24149417cdca1eafaef13c8a0286d0'),
+                ('sha256:e5cd0a80e52b018d2dd29b8f08bd03e36e84c3f37745122dc38e8264af769fc0', 'prod-native-registration-20261206-1f85ee6', 'sha256:8412ee135f13abae0dd733181b57f8bb141d278d1e1b48cde50cb355770b8fe1'),
+                ('sha256:35a01b6c91941a1add5fa82aa83c49640c42dfb48c87d9bdc8d8d1d65e066e91', 'prod-program-guides-20261206-b51dd8d', 'sha256:c5552eaf385e683e56ed0c8e3b2ffd801f939f4f381bb2a27fa334308b801396'),
+                ('sha256:450999782d3ed66b84a10ca580331e016978996d9d50e1f04ece7feb175a6030', 'prod-external-forms-20261207-fa0392c', 'sha256:b5e1559ae2769a4d13e748186c19fbc319cf2b729c0847312395f372cd1fb68c'),
+                ('sha256:cff36126ef4787f6e77e535fece35017f245d7266b9d4324bad6de3d7bd0de22', 'prod-registration-notices-cc8831f', 'sha256:38fe8eaddcc745621d7de11a22519e60fd8e2b908583ed52c0fa723985655746'),
+                ('sha256:9b5defa98d8b3dc8983f35fc497342b858962cf131b386ba375a2e4e1d1d04c2', 'prod-project-fields-903e88e', 'sha256:b4be33aed818f0490c14b14a74c5ebae8e13d944ac4b1d1e41eea3b6de659977'),
+                ('sha256:86187e00a008ce474401d2d628fad9a291a3da704bf18b4b1e1782dfe732d8e6', 'prod-project-case-be9ce50', 'sha256:9f660e98f6d998749d4ebf8fd8134fc5467261c5f7b0c929b79721a095dd4520'),
+                ('sha256:fdc04bd170b8b7016cf3e0eea02630c4949d53ec3e7aad99a8edd0e71ccc7a19', 'prod-manual-submit-e86f975', 'sha256:d0653fc6cba27b4b45f8ea9a79c5e5c2904a098a4ec3d163c84b82748cfe938d'),
+                ('sha256:c10be212c5594286a20d28d181ab01800261b903c626ae17b685cf67c3eb4198', 'prod-project-detach-a5dae01', 'sha256:b07cfae2d6f26185bf132344673f167286d56d67488cbd4dcec119c421e3c3a7'),
+                ('sha256:21c7bb9ea92c3ec910ea7481fc8a97f74204b87d6e479aaa64b044213ec476f2', 'prod-participant-removal-ea8a027', 'sha256:f080e89e7977acf136e9a39f56d909535be47d664a45eb84f32fdb4dc1aa517d'),
+                ('sha256:30d5ebfaa0aabb076183d00a39e1ebfc4f51d926a24f96982a2245800cb0703f', 'prod-program-form-parity-7ae6b3a', 'sha256:a16bfbdb51a64a252d8918bc4db2d2ea52d46ed1e439909a9fb91c9ce177731e'),
+                ('sha256:72559605745f7cf6e518542960c3d811c12fc41bef2a695554fa8da91074f97f', 'prod-program-projects-excel-19029b3', 'sha256:e9bf25408fbb5ccee30edc3d6c8dca95f2d7830ea9eb55fa6f95c1ced870c340'),
+                ('sha256:92873f98a9b5843a94c1ca03e783448afb0c97764f73dc25b512f14ebca9d051', 'prod-program-migration-compat-9ee9bfc', 'sha256:221f28ce2aaf6564188ead403bd6183c51b406b71d4b4205440250dd4cf45dc1'),
+                ('sha256:1ec071f9dbcfd1c5afe33e9bc0b31deeae09c85f7aaa8c8599ad6ff697dced7f', 'prod-program-ui-parity-df64095', 'sha256:fec61e61ab3eb4c31d27969a83ea7cf75a4480087945b0dc6923c76f9616a936'),
+            ]
+            verified = set(sys.argv[1].split())
+            docker_root = docker('info', '--format', '{{.DockerRootDir}}')
+            target = 3 * 1024**3
+            started = shutil.disk_usage(docker_root).free
+            print(f'PROD_FREE_BEFORE_BYTES={started}', flush=True)
+            before_containers = containers()
+            before_volumes = docker('volume', 'ls', '--format', '{{.Driver}} {{.Name}}')
+            used = {description.split()[1] for description in before_containers}
+            removed = 0
 
-              echo "DJANGO_SECRET_KEY=${{ secrets.DJANGO_SECRET_KEY }}" >> .env
-
-              echo "DATABASE_NAME=${{ secrets.DATABASE_NAME }}" >> .env
-              echo "DATABASE_PASSWORD=${{ secrets.DATABASE_PASSWORD }}" >> .env
-              echo "DATABASE_USER=${{ secrets.DATABASE_USER }}" >> .env
-              echo "DATABASE_HOST=${{ secrets.DATABASE_HOST }}" >> .env
-              echo "DATABASE_PORT=${{ secrets.DATABASE_PORT }}" >> .env
-
-              echo "SELECTEL_ACCOUNT_ID=${{ secrets.SELECTEL_ACCOUNT_ID }}" >> .env
-              echo "SELECTEL_CONTAINER_NAME=${{ secrets.SELECTEL_CONTAINER_NAME }}" >> .env
-              echo "SELECTEL_CONTAINER_PASSWORD=${{ secrets.SELECTEL_CONTAINER_PASSWORD }}" >> .env
-              echo "SELECTEL_CONTAINER_USERNAME=${{ secrets.SELECTEL_CONTAINER_USERNAME }}" >> .env
-
-              echo "EMAIL_USER=${{ secrets.EMAIL_USER }}" >> .env
-              printf '%s\n' 'PROGRAM_REGISTRATION_REQUEST_EMAILS=${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}' >> .env
-              echo "UNISENDER_GO_API_KEY=${{ secrets.UNISENDER_GO_API_KEY }}" >> .env
-
-              chmod 600 .env
-              docker compose -f docker-compose.prod-ci.yml -p prod config >/dev/null
-              docker compose -f docker-compose.prod-ci.yml -p prod pull web celerys
-
-              docker compose -f docker-compose.prod-ci.yml -p prod run --rm web python manage.py migrate
-              docker compose -f docker-compose.prod-ci.yml -p prod up -d --force-recreate
-              expected_image="ghcr.io/procollab-github/api:${IMAGE_TAG}"
-              for service in web celerys; do
-                container="$(docker compose -f docker-compose.prod-ci.yml -p prod ps -q "$service")"
-                if [ -z "$container" ]; then
-                  echo "Service ${service} has no running container" >&2
-                  docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                  exit 1
-                fi
-
-                actual_image="$(docker inspect -f '{{.Config.Image}}' "$container")"
-                echo "Service ${service}: container=${container} image=${actual_image}"
-                if [ "$actual_image" != "$expected_image" ]; then
-                  echo "Service ${service} uses unexpected image: ${actual_image}, expected ${expected_image}" >&2
-                  docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                  exit 1
-                fi
-              done
-              if [ "$(id -u)" -eq 0 ]; then
-                nginx -t
-                systemctl reload nginx
-              else
-                sudo nginx -t
-                sudo systemctl reload nginx
-              fi
-
-              for attempt in $(seq 1 24); do
-                root_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/ || true)"
-                admin_status="$(curl -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/admin/login/ || true)"
-
-                if [ "$root_status" = "401" ] && [ "$admin_status" = "200" ]; then
-                  echo "Smoke check passed on attempt ${attempt}"
-                  break
-                fi
-
-                sleep 5
-              done
-
-              if [ "$root_status" != "401" ] || [ "$admin_status" != "200" ]; then
-                echo "Smoke check failed: /=${root_status} /admin/login/=${admin_status}" >&2
-                exit 1
-              fi
-
-              docker compose -f docker-compose.prod-ci.yml -p prod ps
-
-              celery_status=""
-              celery_ping=""
-              celery_container=""
-              for attempt in $(seq 1 12); do
-                celery_container="$(docker compose -f docker-compose.prod-ci.yml -p prod ps -q celerys 2>/dev/null || true)"
-                if [ -n "$celery_container" ]; then
-                  celery_status="$(docker inspect -f '{{.State.Status}}' "$celery_container" 2>/dev/null || true)"
-                else
-                  celery_status="missing"
-                fi
-
-                echo "Celery check attempt ${attempt}: container=${celery_container:-missing} status=${celery_status}"
-                if [ "$celery_status" = "running" ]; then
-                  celery_ping="$(docker compose -f docker-compose.prod-ci.yml -p prod exec -T celerys sh -lc 'celery -A procollab inspect ping --timeout=15' 2>&1 || true)"
-                  printf '%s\n' "$celery_ping"
-                  if printf '%s\n' "$celery_ping" | grep -q 'pong'; then
-                    echo "Celery check passed on attempt ${attempt}"
+            for identifier, tag, digest in candidates:
+                if shutil.disk_usage(docker_root).free >= target:
                     break
-                  fi
-                fi
+                if tag not in verified or identifier in protected or identifier in used:
+                    continue
+                image = repository + ':' + tag
+                try:
+                    actual_id = docker('image', 'inspect', '-f', '{{.Id}}', image)
+                except subprocess.CalledProcessError:
+                    continue
+                if actual_id != identifier:
+                    continue
+                if json.loads(docker('image', 'inspect', '-f', '{{json .RepoTags}}', image)) != [image]:
+                    continue
+                if repository + '@' + digest not in json.loads(docker('image', 'inspect', '-f', '{{json .RepoDigests}}', image)):
+                    continue
+                if docker('ps', '-aq', '--filter', 'ancestor=' + identifier):
+                    continue
+                assert containers() == before_containers
+                assert docker('image', 'inspect', '-f', '{{.Id}}', image) == identifier
+                result = subprocess.run(['docker', 'image', 'rm', '--no-prune', image], capture_output=True, text=True)
+                if result.returncode:
+                    print(f'CACHE_ENTRY_RETAINED={tag}', flush=True)
+                    continue
+                removed += 1
+                print(f'RECOVERABLE_CACHE_EVICTED={tag}', flush=True)
 
-                sleep 5
-              done
-
-              if [ "$celery_status" != "running" ] || ! printf '%s\n' "$celery_ping" | grep -q 'pong'; then
-                echo "Celery check failed: status=${celery_status}" >&2
-                docker compose -f docker-compose.prod-ci.yml -p prod ps >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=200 celerys >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=100 redis >&2 || true
-                docker compose -f docker-compose.prod-ci.yml -p prod logs --tail=100 web >&2 || true
-                exit 1
-              fi
+            assert containers() == before_containers
+            assert docker('volume', 'ls', '--format', '{{.Driver}} {{.Name}}') == before_volumes
+            for tag, identifier in base_images.items():
+                assert docker('image', 'inspect', '-f', '{{.Id}}', tag) == identifier
+            available = shutil.disk_usage(docker_root).free
+            print(f'PROD_FREE_AFTER_BYTES={available}', flush=True)
+            print(f'PROD_CACHE_ENTRIES_EVICTED={removed}', flush=True)
+            print('PROD_SERVICES_VOLUMES_AND_ROLLBACK_PRESERVED=true', flush=True)
+            assert available >= target, 'Insufficient space after recoverable cache eviction'
+            CACHE
+            DISK_RECOVERY
+            docker system df
