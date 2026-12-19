@@ -31,7 +31,7 @@ from project_rates.models import (
     ProjectScore,
 )
 from project_rates.program_experts import evaluation_programs, program_experts
-from project_rates.project_scoring import submission_eligible_links
+from project_rates.project_scoring import scoring_eligible_links, submission_eligible_links
 from projects.models import Collaborator
 from users.models import CustomUser, Expert
 
@@ -63,8 +63,10 @@ def expert_rows(program):
     return list(program_experts(program.pk).select_related("user").order_by("pk"))
 
 
-def assignment_snapshot(program):
+def assignment_snapshot(program, *, exclude_drafts=False):
     assignments = annotated_assignment_queryset(program.pk)
+    if exclude_drafts:
+        assignments = assignments.filter(project__draft=False)
     completed = completed_assignment_ids(assignments)
     rows = list(assignments.select_related("expert__user", "project"))
     for assignment in rows:
@@ -232,7 +234,7 @@ def expert_roster(program, assignments=None):
 
             assignments = solution_snapshot(program)
         else:
-            assignments = assignment_snapshot(program)
+            assignments = assignment_snapshot(program, exclude_drafts=True)
     if program.solution_storage_mode == "solution":
         counts = Counter(a["expert_id"] for a in assignments)
         completed = Counter(a["expert_id"] for a in assignments if a["is_completed"])
@@ -320,7 +322,7 @@ def workspace_data(program):
             "cases": program_cases(program),
             "projects": [],
         }
-    assignments = assignment_snapshot(program)
+    assignments = assignment_snapshot(program, exclude_drafts=True)
     rows = expert_roster(program, assignments)
     links = evaluation_links(program)
     eligible_projects = {link.project_id for link in links if not link.project.draft}
@@ -400,8 +402,7 @@ def distribution_projects(program, assignments=None):
             "team_user_ids": teams[link.project_id],
             "experts": by_project[link.project_id],
         }
-        for link in submission_eligible_links(links)
-        .filter(project__draft=False)
+        for link in scoring_eligible_links(links)
         .select_related("project")
         .order_by("project_id")
     ]

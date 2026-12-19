@@ -27,7 +27,7 @@ def case_project_rows(program, *, field, selection, include_status=False):
     if evaluation == "evaluated":
         links = links.filter(status="evaluated")
     elif evaluation == "not_evaluated":
-        links = links.exclude(status="evaluated")
+        links = links.exclude(status__in=("evaluated", "not_applicable"))
     if include_status and not program.is_competitive:
         links = links.annotate(status=Value("not_applicable"))
     presentation = selection.get("presentation", "all")

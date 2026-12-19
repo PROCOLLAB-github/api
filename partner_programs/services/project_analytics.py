@@ -30,6 +30,7 @@ from partner_programs.services.project_case_analytics import (
     build_project_case_analytics,
 )
 from project_rates.models import ProjectScore
+from project_rates.project_scoring import SUBMITTED_PROJECT
 from projects.models import Collaborator
 
 ACTIVITY_DAYS = 30
@@ -245,7 +246,8 @@ def project_evaluation_rows(program, rows=None):
     return rows.annotate(
         status=Case(
             When(submitted=False, then=Value("not_submitted")),
-            default=evaluated_status,
+            When(SUBMITTED_PROJECT, then=evaluated_status),
+            default=Value("not_applicable"),
             output_field=CharField(),
         ),
         reason=waiting_reason,
@@ -301,22 +303,27 @@ def _solution_metrics(program, assignments):
                 )
             )
         )
-        .values_list("project_id", "submitted", "has_score")
+        .annotate(ready_for_evaluation=SUBMITTED_PROJECT)
+        .values_list("project_id", "submitted", "ready_for_evaluation", "has_score")
     )
     metrics = {
         "created": 0,
         "not_submitted": 0,
         "submitted": 0,
+        "eligible_for_evaluation": 0,
         "awaiting_evaluation": 0,
         "partially_evaluated": 0,
         "evaluated": 0,
     }
-    for project_id, submitted, has_score in rows:
+    for project_id, submitted, ready_for_evaluation, has_score in rows:
         metrics["created"] += 1
         if not submitted:
             metrics["not_submitted"] += 1
             continue
         metrics["submitted"] += 1
+        if not ready_for_evaluation:
+            continue
+        metrics["eligible_for_evaluation"] += 1
         if not program.is_distributed_evaluation:
             state = "evaluated" if has_score else "awaiting_evaluation"
         else:
@@ -368,7 +375,7 @@ def _activity(program_id):
 def build_project_analytics(program, *, now=None) -> dict:
     now = now if now is not None else timezone.now()
     participants = _participant_metrics(program.pk)
-    assignment_details = build_assignments(program.pk, now=now)
+    assignment_details = build_assignments(program.pk, now=now, exclude_drafts=True)
     assignments, by_project = _assignment_metrics(assignment_details)
     solutions = _solution_metrics(program, by_project)
     cases = build_project_case_analytics(program)
@@ -401,13 +408,10 @@ def build_project_analytics(program, *, now=None) -> dict:
             "required_evaluators": _evaluation_quota(program),
             "assignments": assignments,
             "projects": {
-                key: solutions[key]
-                for key in (
-                    "submitted",
-                    "awaiting_evaluation",
-                    "partially_evaluated",
-                    "evaluated",
-                )
+                "submitted": solutions["eligible_for_evaluation"],
+                "awaiting_evaluation": solutions["awaiting_evaluation"],
+                "partially_evaluated": solutions["partially_evaluated"],
+                "evaluated": solutions["evaluated"],
             },
         },
         "attention": {

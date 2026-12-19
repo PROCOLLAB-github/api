@@ -70,7 +70,7 @@ class ProjectAnalyticsAssignmentsAPIView(ProgramPermissionMixin, APIView):
         query = ProjectAssignmentScopeSerializer(data=request.query_params.dict())
         query.is_valid(raise_exception=True)
         scope = query.validated_data["scope"]
-        assignments = build_assignments(self.program.pk)
+        assignments = build_assignments(self.program.pk, exclude_drafts=True)
         if scope != "all":
             assignments = [
                 item

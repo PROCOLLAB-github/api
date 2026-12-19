@@ -66,7 +66,7 @@ def _allocation(program, data):
                 raise ValidationError("Выберите подходящих экспертов для каждого кейса.")
             pools[name] = members
     experts = [e for e in all_experts if e.pk in selected and e.pk not in organizers]
-    assignments = assignment_snapshot(program)
+    assignments = assignment_snapshot(program, exclude_drafts=True)
     projects = distribution_projects(program, assignments)
     excluded = (
         unavailable_projects(evaluation_links(program))

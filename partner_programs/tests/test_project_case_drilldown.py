@@ -185,13 +185,16 @@ class ProjectCaseDrilldownTests(TestCase):
         )
         self.assertEqual(row["team_size"], 3)
         self.assertTrue(row["draft"])
-        self.assertEqual(row["evaluation_status"], "awaiting_evaluation")
+        self.assertEqual(row["evaluation_status"], "not_applicable")
         self.assertEqual(page["total_count"], 3)
         _, rows, _ = self.workbook(search="Selected")
         self.assertEqual(rows[0][6], 3)
         self.assertTrue(row["submitted"])
         self.assertEqual(parse_datetime(row["submitted_at"]), link.datetime_submitted)
         self.assertEqual(parse_datetime(row["linked_at"]), link.datetime_created)
+        self.assertEqual(self.page(submission="submitted")["count"], 1)
+        for evaluation in ("evaluated", "not_evaluated"):
+            self.assertEqual(self.page(search="Selected", evaluation=evaluation)["count"], 0)
 
     def test_team_size_counts_the_leader_with_or_without_a_collaborator_row(self):
         link = self.link("A")
