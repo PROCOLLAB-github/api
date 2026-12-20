@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlencode
 
 from django.core.mail import EmailMultiAlternatives
@@ -54,6 +55,26 @@ def password_reset_token_created(sender, instance, reset_password_token, *args, 
         f"https://app.procollab.ru/auth/reset_password/?token={reset_password_token.key}"
     )
     request_data = getattr(getattr(instance, "request", None), "data", {})
+    registration_program_id = request_data.get("registration_program_id")
+    if isinstance(registration_program_id, (int, str)) and re.fullmatch(
+        r"[1-9][0-9]{0,9}", str(registration_program_id)
+    ):
+        from partner_programs.models import PartnerProgram
+        from partner_programs.services.native_registration import frontend_url
+
+        # A published form still serves existing participants after registration closes.
+        if PartnerProgram.objects.filter(
+            pk=int(registration_program_id),
+            draft=False,
+            registration_config__published__mode="native",
+        ).exists():
+            query = urlencode(
+                {
+                    "token": reset_password_token.key,
+                    "registration_program": registration_program_id,
+                }
+            )
+            reset_password_url = f"{frontend_url()}/program-password-reset/?{query}"
     organizer_token = request_data.get("organizer_invitation_token")
     if organizer_token:
         from partner_programs.services.organizers import (
