@@ -254,6 +254,7 @@ class ProgramProjectFormTests(TestCase):
         self.program.is_competitive = True
         self.program.save(update_fields=["is_competitive"])
         link = create_program_project(self.program)
+        create_program_member(self.program, user=link.project.leader)
         participant = APIClient()
         participant.force_authenticate(link.project.leader)
         fields_url = reverse("partner_programs:partner-program-project-fields", args=[link.pk])

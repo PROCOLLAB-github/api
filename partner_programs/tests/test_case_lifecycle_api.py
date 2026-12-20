@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from partner_programs.models import PartnerProgramFieldValue, PartnerProgramProject
-from partner_programs.services.project_apply import _validate_program_field_ownership
+from partner_programs.services.project_apply import _validate_unique_program_fields
 from partner_programs.tests.helpers import (
     create_partner_program,
     create_program_field,
@@ -64,7 +64,7 @@ class ProgramCaseLifecycleAPITests(TestCase):
         self.assertEqual(PartnerProgramFieldValue.objects.get().value_text, "B")
 
     def test_apply_explicit_invalid_case_does_not_create_project(self):
-        for value in (None, "", "unknown"):
+        for value in ("unknown", "not-a-case"):
             self.assertEqual(
                 self.apply(
                     [{"field_id": self.field.pk, "value_text": value}]
@@ -73,14 +73,14 @@ class ProgramCaseLifecycleAPITests(TestCase):
             )
         self.assertFalse(PartnerProgramProject.objects.exists())
 
-    def test_apply_revalidates_choice_after_options_change_before_transaction(self):
-        def change_options(**kwargs):
-            _validate_program_field_ownership(**kwargs)
+    def test_apply_revalidates_choice_after_options_change_before_write(self):
+        def change_options(values_data):
+            _validate_unique_program_fields(values_data)
             self.field.options = "A|C"
             self.field.save()
 
         with patch(
-            "partner_programs.services.project_apply._validate_program_field_ownership",
+            "partner_programs.services.project_apply._validate_unique_program_fields",
             side_effect=change_options,
         ):
             response = self.apply([{"field_id": self.field.pk, "value_text": "B"}])
@@ -88,12 +88,57 @@ class ProgramCaseLifecycleAPITests(TestCase):
         self.assertFalse(PartnerProgramProject.objects.exists())
         self.assertFalse(PartnerProgramFieldValue.objects.exists())
 
-    def test_other_required_fields_remain_required_on_apply(self):
+    def test_required_fields_and_explicit_empty_case_allow_draft_but_not_submit(self):
         field = create_program_field(self.program, name="track", is_required=True)
-        self.assertEqual(self.apply().status_code, 400)
-        self.assertEqual(
-            self.apply([{"field_id": field.pk, "value_text": "answer"}]).status_code, 201
+        response = self.apply(
+            [
+                {"field_id": self.field.pk, "value_text": ""},
+                {"field_id": field.pk, "value_text": ""},
+            ]
         )
+        self.assertEqual(response.status_code, 201, response.data)
+        link = PartnerProgramProject.objects.get(pk=response.data["program_link_id"])
+        fields_url = f"/programs/partner-program-projects/{link.pk}/fields/"
+        self.assertEqual(self.submit(link).status_code, 400)
+        self.assertEqual(
+            self.client.put(
+                fields_url,
+                [
+                    {"field_id": self.field.pk, "value_text": "A"},
+                    {"field_id": field.pk, "value_text": ""},
+                ],
+                format="json",
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.submit(link).status_code, 400)
+        self.assert_not_submitted(link)
+        self.assertEqual(
+            self.client.put(
+                fields_url,
+                [
+                    {"field_id": field.pk, "value_text": "Complete"},
+                ],
+                format="json",
+            ).status_code,
+            200,
+        )
+        self.assertEqual(self.submit(link).status_code, 200)
+
+    def test_draft_case_can_be_cleared(self):
+        link = self.link()
+        PartnerProgramFieldValue.objects.create(
+            program_project=link, field=self.field, value_text="A"
+        )
+        response = self.client.put(
+            f"/programs/partner-program-projects/{link.pk}/fields/",
+            [
+                {"field_id": self.field.pk, "value_text": ""},
+            ],
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(link.field_values.exists())
 
     def test_submit_missing_case_has_controlled_error_without_date_change(self):
         link = self.link()
@@ -155,6 +200,7 @@ class ProgramCaseLifecycleAPITests(TestCase):
     def test_other_program_case_does_not_satisfy_current_link_submission(self):
         link = self.link()
         program_b = create_partner_program(is_competitive=True)
+        create_program_member(program_b, user=self.user)
         field_b = create_case_field(program_b, options=["Other"])
         link_b = create_program_project(program_b, project=link.project)
         PartnerProgramFieldValue.objects.create(
