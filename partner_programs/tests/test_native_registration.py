@@ -106,6 +106,31 @@ class NativeRegistrationTests(TestCase):
     def post(self, path, data):
         return self.client.post(self.root + path, data, format="json")
 
+    def test_registration_managed_tracks_publication_on_list_and_details(self):
+        public = APIClient()
+        self.client.force_authenticate(self.manager)
+
+        def verify(expected):
+            card = next(
+                row
+                for row in public.get("/programs/").data["results"]
+                if row["id"] == self.program.pk
+            )
+            self.assertIs(card["registration_managed"], expected)
+            for client in (public, self.client):
+                detail = client.get(self.root + "/").data
+                self.assertIs(detail["registration_managed"], expected)
+
+        verify(True)
+        self.config.published = {"mode": "external", "fields": []}
+        self.config.save(update_fields=["published"])
+        verify(True)
+        self.config.published = None
+        self.config.save(update_fields=["published"])
+        verify(False)
+        self.config.delete()
+        verify(False)
+
     def test_public_form_hides_drafts(self):
         self.assertEqual(self.client.get(self.root + "/registration/").status_code, 200)
         self.config.published = None
