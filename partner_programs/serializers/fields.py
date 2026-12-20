@@ -39,8 +39,11 @@ class PartnerProgramFieldValueUpdateSerializer(serializers.Serializer):
 
         if (
             self.context.get("allow_incomplete")
-            and field.name != PROGRAM_CASE_FIELD_NAME
             and not value_text
+            and (
+                field.name != PROGRAM_CASE_FIELD_NAME
+                or getattr(self.context.get("program"), "is_competitive", False)
+            )
         ):
             attrs["value_text"] = ""
             return attrs

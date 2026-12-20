@@ -198,10 +198,14 @@ class ProjectCaseAnalyticsTests(ProjectCaseAnalyticsFixture, TestCase):
         second = self.link(field, "A", project=create_project(leader=leader))
         third = self.link(field, "B", project=create_project(leader=leader))
         without = self.link(project=create_project(leader=leader))
-        for project in (first.project, second.project):
-            Collaborator.objects.create(project=project, user=collaborator)
+        # Legacy imports could put one member on two teams or include a non-member.
+        # New assignments are rejected, but analytics must still deduplicate old rows.
         Collaborator.objects.bulk_create(
-            [Collaborator(project=first.project, user=outsider)]
+            [
+                Collaborator(project=first.project, user=collaborator),
+                Collaborator(project=second.project, user=collaborator),
+                Collaborator(project=first.project, user=outsider),
+            ]
         )
         Collaborator.objects.filter(project=second.project, user=leader).delete()
         Invite.objects.create(project=first.project, user=invited)
