@@ -1,11 +1,24 @@
-"""Program membership and team limits shared by the separate solution flow."""
+"""Program membership, team limits and submitted project protection."""
 
 from django.db.models import Q
 from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
 
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
 from projects.models import Collaborator, Project
 from projects.team_errors import TeamError
+
+FROZEN_SUBMISSION = Q(submitted=True, partner_program__is_competitive=True)
+FROZEN_SUBMISSION_MESSAGE = "Проект зафиксирован после сдачи в программу."
+
+
+def is_frozen_submission(project):
+    return project.pk is not None and project.program_links.filter(FROZEN_SUBMISSION).exists()
+
+
+def require_editable_submission(project):
+    if is_frozen_submission(project):
+        raise PermissionDenied(FROZEN_SUBMISSION_MESSAGE)
 
 
 def has_active_exclusivity(program):
@@ -74,37 +87,40 @@ def validate_program_users(
         )
 
 
-def legacy_solution_programs(project_id):
+def legacy_project_admission_programs(project_id):
     return PartnerProgram.objects.filter(
+        Q(solution_storage_mode="solution") | Q(is_competitive=True),
         program_projects__project_id=project_id,
-        solution_storage_mode="solution",
     ).order_by("pk")
 
 
-def lock_legacy_solution_programs(project_id):
-    programs = legacy_solution_programs(project_id)
+def lock_legacy_project_admission_programs(project_id):
+    programs = legacy_project_admission_programs(project_id)
     if programs.exists():
         Project.objects.select_for_update().filter(pk=project_id).first()
         return list(programs.select_for_update(of=("self",)))
     return ()
 
 
-def validate_legacy_admission_to_solution_program(project, user_ids, *, lock=True):
+def validate_legacy_project_admission(project, user_ids, *, lock=True):
+    from partner_programs.project_team_policy import project_member_ids
+
     programs = (
-        lock_legacy_solution_programs(project.pk)
+        lock_legacy_project_admission_programs(project.pk)
         if lock
-        else legacy_solution_programs(project.pk)
+        else legacy_project_admission_programs(project.pk)
     )
     for program in programs:
         validate_program_users(
             program, project_id=project.pk, user_ids=user_ids, lock=lock
         )
+        validate_max_size(program, project_member_ids(project) | set(user_ids))
 
 
 def actionable_users(project, users):
     from partner_programs.solution_models import ProgramSolution, ProgramSolutionMember
 
-    programs = list(legacy_solution_programs(project.pk))
+    programs = list(legacy_project_admission_programs(project.pk))
     if not programs:
         return users
     for program in programs:

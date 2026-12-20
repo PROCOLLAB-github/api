@@ -314,6 +314,7 @@ class PartnerProgramProjectApplyView(GenericAPIView):
                     "detail": "Проект уже подан в эту программу.",
                     "project_id": exc.program_link.project_id,
                     "program_link_id": exc.program_link.id,
+                    "submitted": exc.program_link.submitted,
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )

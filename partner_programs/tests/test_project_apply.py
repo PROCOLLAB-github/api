@@ -1,4 +1,8 @@
-from django.test import TestCase
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+from django.db import close_old_connections, connection
+from django.test import TestCase, TransactionTestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
@@ -12,6 +16,7 @@ from partner_programs.tests.helpers import (
     create_user,
     project_apply_payload,
 )
+from projects.models import Collaborator, Project
 
 
 class PartnerProgramProjectApplyAPITests(TestCase):
@@ -153,24 +158,147 @@ class PartnerProgramProjectApplyAPITests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertFalse(PartnerProgramProject.objects.exists())
 
-    def test_apply_project_rejects_missing_required_program_fields(self):
+    def test_required_answers_are_saved_only_when_provided_and_checked_at_submission(self):
+        self.program.is_competitive = True
+        self.program.save(update_fields=["is_competitive"])
         create_program_member(self.program, user=self.user)
-        create_program_field(
-            self.program,
-            name="track",
-            label="Track",
-            is_required=True,
-        )
+        fields = [
+            create_program_field(
+                self.program, name="track", label="Трек", field_type="select",
+                options=["AI"], is_required=True,
+            ),
+            create_program_field(
+                self.program, name="website", label="Сайт", field_type="url", is_required=True,
+            ),
+            create_program_field(
+                self.program, name="document", label="Файл", field_type="file", is_required=True,
+            ),
+        ]
         self.client.force_authenticate(self.user)
 
         response = self.client.post(
             f"/programs/{self.program.id}/projects/apply/",
-            project_apply_payload(),
+            {"project": {"name": "Проект без ответов"}},
             format="json",
         )
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 201)
+        link = PartnerProgramProject.objects.get(pk=response.data["program_link_id"])
+        self.assertIsNotNone(link.source_project_id)
+        self.assertNotEqual(link.project_id, link.source_project_id)
+        self.assertFalse(link.source_project.program_links.exists())
+        self.assertFalse(link.field_values.exists())
+        detail = self.client.get(f"/programs/{self.program.pk}/").json()
+        self.assertEqual(
+            detail["current_project_application"],
+            {"program_link_id": link.pk, "project_id": link.project_id, "submitted": False},
+        )
+
+        base = f"/programs/partner-program-projects/{link.pk}"
+        values = ["AI", "https://example.test/website", "https://example.test/file.pdf"]
+        for field, value in zip(fields, values):
+            rejected = self.client.post(f"{base}/submit/")
+            self.assertEqual(rejected.status_code, 400)
+            self.assertIn(field.label, rejected.data["detail"])
+            saved = self.client.put(
+                f"{base}/fields/", [{"field_id": field.pk, "value_text": value}], format="json"
+            )
+            self.assertEqual(saved.status_code, 200, saved.data)
+
+        detached = self.client.patch(f"/projects/{link.project_id}/", {"partner_program_id": 0})
+        self.assertEqual(detached.status_code, 400)
+        self.assertEqual(link.field_values.count(), 3)
+        self.assertEqual(self.client.post(f"{base}/submit/").status_code, 200)
+        link.refresh_from_db()
+        self.assertTrue(link.submitted)
+        self.assertFalse(link.project.draft)
+        self.assertTrue(link.source_project.draft)
+        self.assertEqual(
+            self.client.patch(f"/projects/{link.project_id}/", {"name": "Замена"}).status_code, 403
+        )
+        edited = self.client.patch(f"/projects/{link.source_project_id}/", {"name": "Оригинал"})
+        self.assertEqual(edited.status_code, 200, edited.data)
+        link.project.refresh_from_db()
+        self.assertEqual(link.project.name, "Проект без ответов")
+        repeated = self.client.post(
+            f"/programs/{self.program.id}/projects/apply/",
+            {"project": {"name": "Заявка из второй вкладки"}},
+            format="json",
+        )
+        self.assertEqual(repeated.status_code, 400)
+        self.assertTrue(repeated.data["submitted"])
+        self.assertEqual(repeated.data["project_id"], link.project_id)
+        self.assertEqual(Project.objects.count(), 2)
+
+    def test_solution_mode_refuses_legacy_draft_and_existing_source_paths(self):
+        self.program.solution_storage_mode = "solution"
+        self.program.save(update_fields=["solution_storage_mode"])
+        create_program_member(self.program, user=self.user)
+        source = create_project(leader=self.user)
+        self.client.force_authenticate(self.user)
+
+        draft = self.client.post(
+            f"/programs/{self.program.pk}/projects/apply/",
+            {"project": {"name": "Черновик"}},
+            format="json",
+        )
+        existing = self.client.post(
+            "/projects/assign-to-program/",
+            {"project_id": source.pk, "partner_program_id": self.program.pk},
+            format="json",
+        )
+        self.assertEqual(draft.status_code, 400)
+        self.assertEqual(existing.status_code, 400)
         self.assertFalse(PartnerProgramProject.objects.exists())
+        self.assertEqual(Project.objects.count(), 1)
+
+    def test_deleting_original_keeps_copy_protected_and_excludes_it_from_sources(self):
+        self.program.is_competitive = True
+        self.program.save(update_fields=["is_competitive"])
+        create_program_member(self.program, user=self.user)
+        field = create_program_field(self.program, name="saved_answer")
+        self.client.force_authenticate(self.user)
+        created = self.client.post(
+            f"/programs/{self.program.pk}/projects/apply/",
+            {
+                "project": {"name": "Несданная копия"},
+                "program_field_values": [{"field_id": field.pk, "value_text": "Ответ"}],
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201)
+        copy = PartnerProgramProject.objects.get(pk=created.data["program_link_id"])
+
+        deleted = self.client.delete(f"/projects/{copy.source_project_id}/")
+        self.assertEqual(deleted.status_code, 204)
+        copy.refresh_from_db()
+        self.assertIsNone(copy.source_project_id)
+        self.assertTrue(copy.is_application_copy)
+        self.assertFalse(copy.submitted)
+
+        choices = self.client.get("/auth/users/projects/?application_sources=true")
+        self.assertEqual(choices.status_code, 200)
+        self.assertNotIn(copy.project_id, [row["id"] for row in choices.data["results"]])
+        other = create_partner_program(is_competitive=True)
+        create_program_member(other, user=self.user)
+        self.assertEqual(
+            self.client.post(
+                "/projects/assign-to-program/",
+                {"project_id": copy.project_id, "partner_program_id": other.pk},
+                format="json",
+            ).status_code,
+            400,
+        )
+        for program_id in (0, other.pk):
+            with self.subTest(program_id=program_id):
+                reply = self.client.patch(
+                    f"/projects/{copy.project_id}/",
+                    {"partner_program_id": program_id},
+                    format="json",
+                )
+                self.assertEqual(reply.status_code, 400)
+                self.assertEqual(copy.field_values.get().value_text, "Ответ")
+        self.assertEqual(copy.project.program_links.get().partner_program_id, self.program.pk)
 
     def test_apply_project_rejects_field_from_another_program(self):
         create_program_member(self.program, user=self.user)
@@ -210,3 +338,40 @@ class PartnerProgramProjectApplyAPITests(TestCase):
             response.data[0],
             "Срок подачи проектов в программу завершён.",
         )
+
+
+class ParallelProjectApplicationTests(TransactionTestCase):
+    def test_assign_and_create_in_two_tabs_produce_one_competitive_copy(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Проверка блокировок PostgreSQL.")
+        leader = create_user()
+        program = create_partner_program(is_competitive=True)
+        create_program_member(program, user=leader)
+        source = create_project(leader=leader)
+        ready = Barrier(2, timeout=15)
+
+        def post(url, data):
+            close_old_connections()
+            try:
+                client = APIClient()
+                client.force_authenticate(leader)
+                ready.wait()
+                return client.post(url, data, format="json")
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            assign = executor.submit(
+                post,
+                "/projects/assign-to-program/",
+                {"project_id": source.pk, "partner_program_id": program.pk},
+            )
+            apply = executor.submit(
+                post, f"/programs/{program.pk}/projects/apply/", {"project": {"name": "Новый"}}
+            )
+            responses = [assign.result(timeout=30), apply.result(timeout=30)]
+        self.assertIn([response.status_code for response in responses], [[201, 400], [200, 201]])
+        link = program.program_projects.get()
+        self.assertEqual([response.data["program_link_id"] for response in responses], [link.pk] * 2)
+        self.assertIsNotNone(link.source_project_id)
+        self.assertEqual(Collaborator.objects.filter(project=link.project, user=leader).count(), 1)

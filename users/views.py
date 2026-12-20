@@ -414,7 +414,7 @@ class UserProjectsList(GenericAPIView):
     serializer_class = UserProjectListSerializer
 
     def get(self, request):
-        self.queryset = (
+        queryset = (
             Project.objects.filter(
                 Q(leader_id=self.request.user.id)
                 | Q(collaborator__user=self.request.user)
@@ -430,7 +430,13 @@ class UserProjectsList(GenericAPIView):
             .distinct()
         )
 
-        page = self.paginate_queryset(self.queryset)
+        if request.query_params.get("application_sources") == "true":
+            from partner_programs.services.project_apply import project_application_sources
+
+            queryset = project_application_sources(queryset.filter(leader=request.user)).order_by(
+                "-pk"
+            )
+        page = self.paginate_queryset(queryset)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
             return self.get_paginated_response(serializer.data)

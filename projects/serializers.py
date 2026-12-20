@@ -10,7 +10,6 @@ from core.utils import get_user_online_cache_key
 from files.serializers import UserFileSerializer
 from industries.models import Industry
 from partner_programs.models import (
-    PartnerProgram,
     PartnerProgramProject,
 )
 from partner_programs.services.project_fields import program_link_form
@@ -508,41 +507,8 @@ class ProjectSubscribersListSerializer(serializers.ModelSerializer):
 
 
 class ProjectDuplicateRequestSerializer(serializers.Serializer):
-    project_id = serializers.IntegerField()
-    partner_program_id = serializers.IntegerField()
-
-    def validate(self, data):
-        project_id = data["project_id"]
-        partner_program_id = data["partner_program_id"]
-        request = self.context["request"]
-
-        try:
-            project = Project.objects.get(pk=project_id)
-        except Project.DoesNotExist:
-            raise serializers.ValidationError("Проект с указанным ID не найден.")
-
-        if project.leader != request.user:
-            raise serializers.ValidationError(
-                {"error": "Только лидер проекта может дублировать его в программу."}
-            )
-
-        try:
-            partner_program = PartnerProgram.objects.get(pk=partner_program_id)
-        except PartnerProgram.DoesNotExist:
-            raise serializers.ValidationError(
-                "Партнёрская программа с указанным ID не найдена."
-            )
-
-        exists = PartnerProgramProject.objects.filter(
-            project__name=project.name, partner_program=partner_program
-        ).exists()
-
-        if exists:
-            raise serializers.ValidationError(
-                f"Проект с именем '{project.name}' уже привязан к партнёрской программе '{partner_program.name}'."
-            )
-
-        return data
+    project_id = serializers.IntegerField(min_value=1)
+    partner_program_id = serializers.IntegerField(min_value=1)
 
 
 class ProjectCompanyUpsertSerializer(serializers.Serializer):

@@ -9,6 +9,7 @@ from rest_framework.exceptions import APIException
 
 from files.models import UserFile
 from files.service import CDN, SelectelSwiftStorage
+from projects.application_files import used_by_competitive_project
 from projects.models import DefaultProjectAvatar, DefaultProjectCover, Project
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,7 @@ def cleanup_previous_cover(old_url: str | None, user_id: int) -> None:
                     | Q(presentation_address=old_url)
                     | Q(cover_id=old_url)
                 ).exists()
+                or used_by_competitive_project(old_url)
             ):
                 return
             response = cdn.delete(old_url)

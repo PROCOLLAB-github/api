@@ -4,6 +4,7 @@ from functools import partial
 
 from django.conf import settings
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest
@@ -90,6 +91,8 @@ from partner_programs.services.program_registrations import (
     registration_queryset,
     search_registrations,
 )
+from projects.models import Project
+from projects.team_policy import FROZEN_SUBMISSION, FROZEN_SUBMISSION_MESSAGE, is_frozen_submission
 
 
 def register_nextgen_admin(model):
@@ -1003,6 +1006,71 @@ class PartnerProgramProjectAdmin(admin.ModelAdmin):
     search_fields = ("project__name", "partner_program__name")
     inlines = [PartnerProgramFieldValueInline]
     autocomplete_fields = ("project", "partner_program")
+    protected_fields = ("project", "partner_program", "submitted")
+    protected_deletion = Q(is_application_copy=True) | FROZEN_SUBMISSION
+    detach_message = "Для зафиксированных заявок используйте действие исключения проекта из программы."
+
+    def _link_queryset(self, obj):
+        return PartnerProgramProject.objects.filter(pk=obj.pk)
+
+    def get_readonly_fields(self, request, obj=None):
+        fields = super().get_readonly_fields(request, obj)
+        if obj is not None and obj.is_application_copy:
+            return (*fields, *self.protected_fields, "datetime_submitted")
+        if obj is not None and self._link_queryset(obj).filter(FROZEN_SUBMISSION).exists():
+            return (*fields, *self.protected_fields)
+        return fields
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and (
+            obj is None or not obj.is_application_copy or not is_frozen_submission(obj.project)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and (
+            obj is None or not self._link_queryset(obj).filter(self.protected_deletion).exists()
+        )
+
+    @transaction.atomic
+    def save_model(self, request, obj, form, change):
+        if change:
+            queryset = self._link_queryset(obj)
+            project_id = queryset.values_list("project_id", flat=True).get()
+            project = Project.objects.select_for_update(no_key=True).get(pk=project_id)
+            persisted = queryset.get()
+            if persisted.project_id != project_id:
+                raise PermissionDenied("Проект связи изменился. Обновите страницу.")
+            if persisted.is_application_copy and is_frozen_submission(project):
+                raise PermissionDenied(FROZEN_SUBMISSION_MESSAGE)
+            if queryset.filter(FROZEN_SUBMISSION).exists() and (
+                obj.project_id,
+                obj.partner_program_id,
+                obj.submitted,
+            ) != (
+                persisted.project_id,
+                persisted.partner_program_id,
+                persisted.submitted,
+            ):
+                raise PermissionDenied(FROZEN_SUBMISSION_MESSAGE)
+        super().save_model(request, obj, form, change)
+
+    def _require_direct_deletion_allowed(self, queryset):
+        project_ids = set(queryset.values_list("project_id", flat=True))
+        list(
+            Project.objects.select_for_update(no_key=True).filter(pk__in=project_ids).order_by("pk")
+        )
+        if queryset.filter(self.protected_deletion).exists():
+            raise PermissionDenied(self.detach_message)
+
+    @transaction.atomic
+    def delete_model(self, request, obj):
+        self._require_direct_deletion_allowed(self._link_queryset(obj))
+        super().delete_model(request, obj)
+
+    @transaction.atomic
+    def delete_queryset(self, request, queryset):
+        self._require_direct_deletion_allowed(queryset)
+        super().delete_queryset(request, queryset)
 
 
 @admin.register(PartnerProgramField)

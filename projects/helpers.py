@@ -110,6 +110,13 @@ def update_partner_program(
     If he changes the program (completed), he will not be able to return it.
     """
     if program_id is not None:
+        application_copies = instance.program_links.filter(is_application_copy=True)
+        if application_copies.exists():
+            if application_copies.filter(partner_program_id=program_id).exists():
+                return
+            raise ValidationError(
+                {"partner_program_id": "Копия заявки уже связана с программой."}
+            )
         # If the user removes the tag, frontend sends `int -> 0` (id == 0 cannot exist).
         if program_id == 0:
             clear_project_existing_from_profile(user, instance)
