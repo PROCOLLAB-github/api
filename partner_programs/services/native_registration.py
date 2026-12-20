@@ -54,6 +54,14 @@ def config_for(program):
     return program._native_registration_config
 
 
+def has_published_registration(program):
+    """Only a published configuration supersedes legacy registration links."""
+    if hasattr(program, "published_registration_mode"):
+        return bool(program.published_registration_mode)
+    config = config_for(program)
+    return bool(config and config.published)
+
+
 def native_published(program):
     if hasattr(program, "published_registration_mode"):
         return program.published_registration_mode == "native"

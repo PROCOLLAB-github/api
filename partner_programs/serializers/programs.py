@@ -12,7 +12,10 @@ from partner_programs.models import (
     PartnerProgramFieldValue,
     PartnerProgramMaterial,
 )
-from partner_programs.services.native_registration import public_link
+from partner_programs.services.native_registration import (
+    has_published_registration,
+    public_link,
+)
 from projects.models import Project
 from projects.validators import validate_project
 
@@ -66,6 +69,8 @@ class PartnerProgramListSerializer(serializers.ModelSerializer):
     )
     is_user_liked = serializers.SerializerMethodField(method_name="get_is_user_liked")
     is_user_member = serializers.SerializerMethodField(method_name="get_is_user_member")
+    registration_managed = serializers.SerializerMethodField()
+    get_registration_managed = staticmethod(has_published_registration)
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -116,6 +121,7 @@ class PartnerProgramListSerializer(serializers.ModelSerializer):
             "image_framing",
             "short_description",
             "registration_link",
+            "registration_managed",
             "datetime_registration_ends",
             "datetime_project_submission_ends",
             "datetime_evaluation_ends",
@@ -140,6 +146,8 @@ class PartnerProgramBaseSerializerMixin(serializers.ModelSerializer):
     courses = serializers.SerializerMethodField()
     registration_link = serializers.SerializerMethodField()
     get_registration_link = staticmethod(public_link)
+    registration_managed = serializers.SerializerMethodField()
+    get_registration_managed = staticmethod(has_published_registration)
     application_policy = PartnerProgramApplicationPolicySerializer(
         source="*",
         read_only=True,
@@ -234,6 +242,7 @@ class PartnerProgramForMemberSerializer(PartnerProgramBaseSerializerMixin):
             "cover_image_address",
             "presentation_address",
             "registration_link",
+            "registration_managed",
             "views_count",
             "datetime_registration_ends",
             "datetime_project_submission_ends",
@@ -262,6 +271,7 @@ class PartnerProgramForUnregisteredUserSerializer(PartnerProgramBaseSerializerMi
             "advertisement_image_address",
             "presentation_address",
             "registration_link",
+            "registration_managed",
             "datetime_registration_ends",
             "datetime_project_submission_ends",
             "datetime_evaluation_ends",
