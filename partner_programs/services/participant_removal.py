@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 
 from django.core import signing
 from django.db import transaction
@@ -146,13 +146,21 @@ def _snapshot(program, profiles, led, team, actor):
         .values_list("pk", "project_id")
     )
     field_counts = Counter(row[1] for row in fields)
-    member_counts = Counter(row[1] for row in memberships)
+    participants = [
+        {"id": row.pk, "name": registration_participant_name(row)} for row in profiles
+    ]
+    selected = {
+        row.user_id: participant
+        for row, participant in zip(profiles, participants)
+        if row.user_id is not None
+    }
+    members = defaultdict(list)
+    for _, project_id, user_id in memberships:
+        members[project_id].append(selected[user_id])
     invite_counts = Counter(row[1] for row in invitations)
     impact = {
         "participant_count": len(profiles),
-        "participants": [
-            {"id": row.pk, "name": registration_participant_name(row)} for row in profiles
-        ],
+        "participants": participants,
         "projects": [
             {
                 "name": link.project.name or "Проект без названия",
@@ -165,7 +173,9 @@ def _snapshot(program, profiles, led, team, actor):
         "team_changes": [
             {
                 "name": link.project.name or "Проект без названия",
-                "members_count": member_counts[link.project_id],
+                "members_count": len(members[link.project_id]),
+                "members": members[link.project_id],
+                "submitted": link.submitted,
                 "invitations_count": invite_counts[link.project_id],
             }
             for link in team
