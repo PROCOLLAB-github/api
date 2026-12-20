@@ -24,7 +24,14 @@
       <h2>Изменения в командах проектов</h2>
       <ul>
         {% for team in preview.team_changes %}
-          <li>{{ team.name }}. Участники к исключению — {{ team.members_count }}. Приглашения к удалению — {{ team.invitations_count }}.</li>
+          <li>
+            <strong>{{ team.name }}</strong>
+            {% if team.members %}
+              <p>Удаляем из команды: {% for member in team.members %}{{ member.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+            {% endif %}
+            {% if team.invitations_count %}<p>Приглашений к удалению: {{ team.invitations_count }}.</p>{% endif %}
+            {% if team.submitted %}<p>Заявка уже сдана. Сохраненные оценки не изменятся.</p>{% endif %}
+          </li>
         {% endfor %}
       </ul>
     {% endif %}

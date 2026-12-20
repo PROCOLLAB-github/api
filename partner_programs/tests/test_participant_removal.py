@@ -150,7 +150,17 @@ class ProgramParticipantRemovalTests(TestCase):
         )
         self.assertEqual(
             impact["team_changes"],
-            [{"name": "Проект команды", "members_count": 1, "invitations_count": 1}],
+            [
+                {
+                    "name": "Проект команды",
+                    "members_count": 1,
+                    "invitations_count": 1,
+                    "submitted": True,
+                    "members": [
+                        next(p for p in impact["participants"] if p["id"] == self.member_profile.pk)
+                    ],
+                }
+            ],
         )
         self.assertEqual(impact["removed_assignments_count"], 1)
         self.assertEqual(impact["score_count"], 1)
@@ -282,7 +292,8 @@ class ProgramParticipantRemovalTests(TestCase):
         preview = client.get(destination)
         self.assertContains(preview, "Проект исчезнет из рейтинга")
         self.assertContains(preview, "ответы на анкету этой программы")
-        self.assertContains(preview, "Участники к исключению")
+        self.assertContains(preview, "Удаляем из команды: Участник")
+        self.assertContains(preview, "Заявка уже сдана. Сохраненные оценки не изменятся.")
         token = preview.context["preview"]["preview_token"]
         missing_csrf = client.post(destination, {"preview_token": token})
         self.assertEqual(missing_csrf.status_code, 403)
