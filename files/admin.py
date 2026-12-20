@@ -9,6 +9,15 @@ from django.db.models import QuerySet
 from files.service import CDN, SelectelSwiftStorage
 from files.models import UserFile
 from partner_programs.solution_files import used_by_submitted_solution
+from projects.application_files import APPLICATION_FILE_IN_USE, used_by_competitive_project
+
+
+def file_deletion_blocker(url):
+    if used_by_submitted_solution(url):
+        return "Файл используется в сохранённом решении."
+    if used_by_competitive_project(url):
+        return APPLICATION_FILE_IN_USE
+    return None
 
 
 class UserFileForm(ModelForm):
@@ -82,24 +91,24 @@ class UserFileAdmin(admin.ModelAdmin):
     def get_deleted_objects(self, objs, request):
         deleted, counts, permissions_needed, protected = super().get_deleted_objects(objs, request)
         protected.extend(
-            f"{obj} — файл используется в сохранённом решении."
-            for obj in objs if used_by_submitted_solution(obj.pk)
+            f"{obj} — {reason}" for obj in objs if (reason := file_deletion_blocker(obj.pk))
         )
         return deleted, counts, permissions_needed, protected
 
     @transaction.atomic
     def delete_model(self, request, obj):
         obj = UserFile.objects.select_for_update().get(pk=obj.pk)
-        if used_by_submitted_solution(obj.pk):
-            raise PermissionDenied("Файл используется в сохранённом решении.")
+        if reason := file_deletion_blocker(obj.pk):
+            raise PermissionDenied(reason)
         self.cdn.delete(obj.link)
         obj.delete()
 
     @transaction.atomic
     def delete_queryset(self, request, queryset):
         rows = list(queryset.select_for_update().order_by("pk"))
-        if any(used_by_submitted_solution(obj.pk) for obj in rows):
-            raise PermissionDenied("Один из файлов используется в сохранённом решении.")
+        for obj in rows:
+            if reason := file_deletion_blocker(obj.pk):
+                raise PermissionDenied(reason)
         for obj in rows:
             self.cdn.delete(obj.link)
         queryset.delete()

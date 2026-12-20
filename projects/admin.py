@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 
 from projects.models import (
@@ -13,9 +14,78 @@ from projects.models import (
     ProjectLink,
     Resource,
 )
+from projects.team_policy import FROZEN_SUBMISSION_MESSAGE, is_frozen_submission
 
 
-class ProjectGoalInline(admin.TabularInline):
+class ProjectContentAdminMixin:
+    project_lookup = "project_id"
+
+    def _project_for_object(self, obj):
+        return obj.project
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and (
+            obj is None or not is_frozen_submission(self._project_for_object(obj))
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and (
+            obj is None or not is_frozen_submission(self._project_for_object(obj))
+        )
+
+    def _lock_editable_projects(self, project_ids):
+        projects = (
+            Project.objects.select_for_update(no_key=True)
+            .filter(pk__in=project_ids)
+            .order_by("pk")
+        )
+        for project in projects:
+            if is_frozen_submission(project):
+                raise PermissionDenied(FROZEN_SUBMISSION_MESSAGE)
+
+    @transaction.atomic
+    def save_model(self, request, obj, form, change):
+        project_ids = {getattr(obj, self.project_lookup)}
+        if change and self.project_lookup != "pk":
+            previous = self.model.objects.filter(pk=obj.pk)
+            project_id = previous.values_list(self.project_lookup, flat=True).get()
+            project_ids.add(project_id)
+            self._lock_editable_projects(project_ids)
+            if not previous.filter(**{self.project_lookup: project_id}).exists():
+                raise PermissionDenied("Проект записи изменился. Обновите страницу.")
+        else:
+            self._lock_editable_projects(project_ids)
+        super().save_model(request, obj, form, change)
+
+    @transaction.atomic
+    def delete_model(self, request, obj):
+        self._lock_editable_projects({getattr(obj, self.project_lookup)})
+        super().delete_model(request, obj)
+
+    @transaction.atomic
+    def delete_queryset(self, request, queryset):
+        self._lock_editable_projects(set(queryset.values_list(self.project_lookup, flat=True)))
+        super().delete_queryset(request, queryset)
+
+
+class ProjectContentInlineMixin:
+    def has_add_permission(self, request, obj=None):
+        return super().has_add_permission(request, obj) and (
+            obj is None or not is_frozen_submission(obj)
+        )
+
+    def has_change_permission(self, request, obj=None):
+        return super().has_change_permission(request, obj) and (
+            obj is None or not is_frozen_submission(obj)
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        return super().has_delete_permission(request, obj) and (
+            obj is None or not is_frozen_submission(obj)
+        )
+
+
+class ProjectGoalInline(ProjectContentInlineMixin, admin.TabularInline):
     model = ProjectGoal
     extra = 0
     fields = ("title", "completion_date", "responsible", "is_done")
@@ -23,7 +93,7 @@ class ProjectGoalInline(admin.TabularInline):
     autocomplete_fields = ("responsible",)
 
 
-class ProjectCompanyInline(admin.TabularInline):
+class ProjectCompanyInline(ProjectContentInlineMixin, admin.TabularInline):
     model = ProjectCompany
     extra = 1
     autocomplete_fields = ("company", "decision_maker")
@@ -32,7 +102,7 @@ class ProjectCompanyInline(admin.TabularInline):
     verbose_name_plural = "Партнёры проекта"
 
 
-class ResourceInline(admin.StackedInline):
+class ResourceInline(ProjectContentInlineMixin, admin.StackedInline):
     model = Resource
     extra = 0
     fields = ("type", "description", "partner_company")
@@ -42,9 +112,9 @@ class ResourceInline(admin.StackedInline):
 
     def get_formset(self, request, obj=None, **kwargs):
         formset = super().get_formset(request, obj, **kwargs)
-        if obj is not None:
-            qs = obj.companies.all()
-            formset.form.base_fields["partner_company"].queryset = qs
+        partner_field = formset.form.base_fields.get("partner_company")
+        if obj is not None and partner_field is not None:
+            partner_field.queryset = obj.companies.all()
         return formset
 
 
@@ -83,7 +153,12 @@ class ProjectLeaderFilter(admin.SimpleListFilter):
 
 
 @admin.register(Project)
-class ProjectAdmin(admin.ModelAdmin):
+class ProjectAdmin(ProjectContentAdminMixin, admin.ModelAdmin):
+    project_lookup = "pk"
+
+    def _project_for_object(self, obj):
+        return obj
+
     list_display = (
         "id",
         "name",
@@ -174,7 +249,7 @@ class CompanyAdmin(admin.ModelAdmin):
 
 
 @admin.register(ProjectGoal)
-class ProjectGoalAdmin(admin.ModelAdmin):
+class ProjectGoalAdmin(ProjectContentAdminMixin, admin.ModelAdmin):
     list_display = (
         "id",
         "title",
@@ -195,28 +270,28 @@ class ProjectGoalAdmin(admin.ModelAdmin):
 
 
 @admin.register(Achievement)
-class AchievementAdmin(admin.ModelAdmin):
+class AchievementAdmin(ProjectContentAdminMixin, admin.ModelAdmin):
     list_display = ("id", "title", "status", "project")
 
 
 @admin.register(ProjectLink)
-class ProjectLinkAdmin(admin.ModelAdmin):
+class ProjectLinkAdmin(ProjectContentAdminMixin, admin.ModelAdmin):
     list_display = ("id", "link", "project")
     list_display_links = ("id", "link", "project")
 
 
 @admin.register(Collaborator)
-class CollaboratorAdmin(admin.ModelAdmin):
+class CollaboratorAdmin(ProjectContentAdminMixin, admin.ModelAdmin):
     @transaction.atomic
     def changeform_view(self, request, object_id=None, form_url="", extra_context=None):
         if request.method == "POST":
-            from projects.team_policy import lock_legacy_solution_programs
+            from projects.team_policy import lock_legacy_project_admission_programs
 
             project_id = request.POST.get("project", "")
             if project_id.isdecimal() and len(project_id) <= 19:
                 number = int(project_id)
                 if 0 < number < 2**63:
-                    lock_legacy_solution_programs(number)
+                    lock_legacy_project_admission_programs(number)
         return super().changeform_view(request, object_id, form_url, extra_context)
 
     list_display = (

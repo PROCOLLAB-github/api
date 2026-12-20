@@ -10,7 +10,7 @@ from notifications.events import (
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
 from partner_programs.project_team_policy import project_member_ids
 from projects.models import Collaborator, Project
-from projects.team_policy import validate_legacy_admission_to_solution_program
+from projects.team_policy import require_editable_submission, validate_legacy_project_admission
 
 User = get_user_model()
 
@@ -96,6 +96,7 @@ def _require_eligible_recipient(*, project: Project, recipient: User) -> None:
 
 
 def require_project_invitation_capacity(project, *, reserve_pending):
+    require_editable_submission(project)
     # The caller locks Project first. Lock its configured programs in a fixed order
     # so the same limit applies to both organizer settings and accepted invitations.
     programs = PartnerProgram.objects.filter(
@@ -184,7 +185,7 @@ def accept_project_invitation(*, invitation_id: int, actor: User) -> Invite:
         recipient = User.objects.get(pk=invitation.user_id)
         _require_eligible_recipient(project=project, recipient=recipient)
         require_project_invitation_capacity(project, reserve_pending=False)
-        validate_legacy_admission_to_solution_program(project, [recipient.pk])
+        validate_legacy_project_admission(project, [recipient.pk])
 
         Collaborator.objects.create(
             project=project,

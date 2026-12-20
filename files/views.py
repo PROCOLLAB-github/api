@@ -9,6 +9,7 @@ from files.models import UserFile
 from files.serializers import UserFileSerializer
 from partner_programs.solution_errors import SolutionError
 from partner_programs.solution_files import protect_solution_file
+from projects.application_files import APPLICATION_FILE_IN_USE, used_by_competitive_project
 
 
 class FileView(generics.GenericAPIView):
@@ -58,6 +59,11 @@ class FileView(generics.GenericAPIView):
             protect_solution_file(instance)
         except SolutionError as error:
             return Response(error.payload, status=error.status_code)
+        if used_by_competitive_project(instance.link):
+            return Response(
+                {"code": "project_application_file_in_use", "detail": APPLICATION_FILE_IN_USE},
+                status=status.HTTP_409_CONFLICT,
+            )
         self.cdn.delete(instance.link)  # delete the file via api
         instance.delete()  # delete the UserFile object
         return Response(status=status.HTTP_204_NO_CONTENT)

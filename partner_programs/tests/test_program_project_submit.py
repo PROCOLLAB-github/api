@@ -4,6 +4,7 @@ from rest_framework.test import APIClient
 
 from partner_programs.tests.helpers import (
     create_partner_program,
+    create_program_member,
     create_program_project,
     create_project,
     create_user,
@@ -26,6 +27,7 @@ class PartnerProgramProjectSubmitViewTests(TestCase):
 
     def create_project_link(self, program):
         project = create_project(leader=self.user, draft=False, is_public=False)
+        create_program_member(program, user=self.user, project=project)
         return create_program_project(program, project=project)
 
     def test_submit_blocked_after_deadline(self):

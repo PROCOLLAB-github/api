@@ -10,6 +10,7 @@ from partner_programs.models import (
 )
 from projects.models import Project
 from projects.access import has_project_read_involvement
+from projects.team_policy import require_editable_submission
 
 
 class ProjectVisibilityPermission(BasePermission):
@@ -142,6 +143,7 @@ class TimingAfterEndsProgramPermission(BasePermission):
     def has_object_permission(self, request, view, obj) -> bool:
         if request.method in SAFE_METHODS:
             return True
+        require_editable_submission(obj)
 
         program_profile = (
             PartnerProgramUserProfile.objects.filter(user=request.user, project=obj)
@@ -150,7 +152,7 @@ class TimingAfterEndsProgramPermission(BasePermission):
         )
         moscow_time: datetime = timezone.localtime(timezone.now())
 
-        if program_profile:
+        if program_profile and program_profile.partner_program.datetime_finished is not None:
             date_from_end_program: timedelta = (
                 moscow_time - program_profile.partner_program.datetime_finished
             )
@@ -214,7 +216,10 @@ class IsProjectLeaderOrReadOnly(BasePermission):
         except Project.DoesNotExist:
             return False
 
-        return project.leader_id == request.user.id
+        if project.leader_id != request.user.id:
+            return False
+        require_editable_submission(project)
+        return True
 
     def has_object_permission(self, request, view, obj):
         if request.method in SAFE_METHODS:

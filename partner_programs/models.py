@@ -1536,6 +1536,18 @@ class PartnerProgramProject(models.Model):
     project = models.ForeignKey(
         Project, on_delete=models.CASCADE, related_name="program_links"
     )
+    source_project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        related_name="program_copies",
+        null=True,
+        blank=True,
+        editable=False,
+        verbose_name="Исходный проект",
+    )
+    is_application_copy = models.BooleanField(
+        null=True, blank=True, editable=False, verbose_name="Копия заявки"
+    )
     datetime_created = models.DateTimeField(auto_now_add=True)
     datetime_updated = models.DateTimeField(auto_now=True)
     submitted = models.BooleanField(default=False, verbose_name="Проект сдан")
@@ -1550,11 +1562,15 @@ class PartnerProgramProject(models.Model):
         if not self.partner_program_id:
             return
         previous = type(self).objects.filter(pk=self.pk).values(
-            "partner_program_id", "project_id"
+            "partner_program_id", "project_id", "is_application_copy"
         ).first() if self.pk else None
         changed = previous is None or any(
             previous[key] != getattr(self, key) for key in ("partner_program_id", "project_id")
         )
+        if changed and previous and previous["is_application_copy"]:
+            raise ValidationError(
+                {"partner_program": "Копия заявки уже связана с программой."}
+            )
         if changed and PartnerProgram.objects.filter(
             pk=self.partner_program_id, solution_storage_mode="solution"
         ).exists():

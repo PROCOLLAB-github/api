@@ -3,21 +3,23 @@ from dataclasses import dataclass
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.db.models import Q
+from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
-from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import (
     PartnerProgram,
     PartnerProgramFieldValue,
     PartnerProgramProject,
     PartnerProgramUserProfile,
 )
-from partner_programs.project_form_policy import visible_project_fields
 from partner_programs.services.case_fields import (
     get_program_case_field,
     validate_case_value,
 )
-from projects.models import Project
+from projects import team_policy
+from projects.models import Collaborator, Project
 
 User = get_user_model()
 
@@ -32,6 +34,53 @@ class ProgramProjectAlreadyApplied(Exception):
 class ProgramProjectApplicationResult:
     project: Project
     program_link: PartnerProgramProject
+
+
+def project_application_sources(queryset):
+    unavailable_links = PartnerProgramProject.objects.filter(
+        Q(is_application_copy=True) | team_policy.FROZEN_SUBMISSION
+    )
+    return queryset.exclude(pk__in=unavailable_links.values("project_id"))
+
+
+def copy_project(source, *, leader, collaborators):
+    copy = Project.objects.create(
+        name=source.name,
+        description=source.description,
+        region=source.region,
+        hidden_score=source.hidden_score,
+        actuality=source.actuality,
+        target_audience=source.target_audience,
+        trl=source.trl,
+        implementation_deadline=source.implementation_deadline,
+        problem=source.problem,
+        industry_id=source.industry_id,
+        presentation_address=source.presentation_address,
+        image_address=source.image_address,
+        leader=leader,
+        draft=True,
+        is_public=False,
+        is_company=source.is_company,
+        cover_image_address=source.cover_image_address,
+        cover_id=source.cover_id,
+    )
+    members = []
+    for member in collaborators:
+        if member.user_id == leader.pk:
+            Collaborator.objects.filter(user=leader, project=copy).update(
+                role=member.role, specialization=member.specialization
+            )
+        else:
+            members.append(
+                Collaborator(
+                    user_id=member.user_id,
+                    project=copy,
+                    role=member.role,
+                    specialization=member.specialization,
+                )
+            )
+    Collaborator.objects.bulk_create(members)
+    return copy
 
 
 def require_can_apply_project_to_program(
@@ -70,44 +119,60 @@ def _validate_unique_program_fields(values_data: list[dict]) -> None:
         )
 
 
-def _validate_required_program_fields(
-    *,
-    program: PartnerProgram,
-    values_data: list[dict],
-) -> None:
-    """Only reserved case is deferred to submission; generic required fields remain."""
-    required_fields = list(
-        visible_project_fields(program).filter(is_required=True)
-        .exclude(name=PROGRAM_CASE_FIELD_NAME)
-        .values("id", "label")
+def _current_application(program, user):
+    return (
+        PartnerProgramProject.objects.filter(partner_program=program, project__leader=user)
+        .order_by("pk")
+        .first()
     )
-    provided_field_ids = {item["field"].id for item in values_data}
-    missing_required = [
-        field["label"]
-        for field in required_fields
-        if field["id"] not in provided_field_ids
-    ]
-    if missing_required:
+
+
+def _attach_project(program, project, source):
+    is_copy = project.pk != source.pk
+    link = PartnerProgramProject.objects.create(
+        partner_program=program,
+        project=project,
+        source_project=source if is_copy else None,
+        is_application_copy=True if is_copy else None,
+    )
+    PartnerProgramUserProfile.objects.filter(
+        user_id=project.leader_id, partner_program=program
+    ).update(project=project)
+    return link
+
+
+@transaction.atomic
+def assign_existing_project(*, project_id, program_id, user):
+    """Reuse the participant's application even when two tabs submit together."""
+    source = (
+        Project.objects.select_for_update(no_key=True)
+        .filter(pk=project_id, leader=user)
+        .first()
+    )
+    if source is None:
         raise ValidationError(
-            {
-                "program_field_values": f"Не заполнены обязательные поля: {missing_required}"
-            }
+            {"error": "Выберите исходный проект, которым вы руководите."}
         )
+    program = get_object_or_404(PartnerProgram.objects.select_for_update(), pk=program_id)
+    require_can_apply_project_to_program(program=program, user=user)
+    if program.datetime_finished is None or program.datetime_finished < timezone.now():
+        raise ValidationError({"partner_program_id": "Нельзя выбрать завершённую программу."})
 
+    existing = _current_application(program, user)
+    if existing is not None:
+        return existing, False
+    if not project_application_sources(Project.objects.filter(pk=source.pk)).exists():
+        raise ValidationError("Выберите исходный проект.")
+    if program.program_projects.filter(project__name=source.name).exists():
+        raise ValidationError({"detail": "В этой программе уже есть проект с таким названием."})
 
-def _validate_program_field_ownership(
-    *,
-    program: PartnerProgram,
-    values_data: list[dict],
-) -> None:
-    for item in values_data:
-        field = item["field"]
-        if field.partner_program_id != program.id:
-            raise ValidationError(
-                {
-                    "program_field_values": f"Поле id={field.id} не относится к этой программе."
-                }
-            )
+    collaborators = list(source.collaborator_set.all())
+    if program.is_competitive:
+        members = {user.pk, *(member.user_id for member in collaborators)}
+        team_policy.validate_program_users(program, project_id=None, user_ids=members, lock=True)
+        team_policy.validate_max_size(program, members)
+    project = copy_project(source, leader=user, collaborators=collaborators)
+    return _attach_project(program, project, source), True
 
 
 @transaction.atomic
@@ -121,16 +186,18 @@ def apply_project_to_program(
     program = PartnerProgram.objects.select_for_update().get(pk=program.pk)
     require_can_apply_project_to_program(program=program, user=user)
 
-    existing_link = (
-        PartnerProgramProject.objects.select_related("project")
-        .filter(partner_program=program, project__leader=user)
-        .first()
-    )
+    existing_link = _current_application(program, user)
     if existing_link:
         raise ProgramProjectAlreadyApplied(existing_link)
+    if program.is_competitive:
+        team_policy.validate_program_users(
+            program, project_id=None, user_ids={user.pk}, lock=True
+        )
 
     list(program.fields.select_for_update().order_by("pk"))
-    serializer = serializer_class(data=data, context={"program": program})
+    serializer = serializer_class(
+        data=data, context={"program": program, "allow_incomplete": True}
+    )
     serializer.is_valid(raise_exception=True)
     validated_data = serializer.validated_data
 
@@ -138,48 +205,34 @@ def apply_project_to_program(
     values_data = validated_data.get("program_field_values") or []
 
     _validate_unique_program_fields(values_data)
-    _validate_required_program_fields(program=program, values_data=values_data)
-    _validate_program_field_ownership(program=program, values_data=values_data)
 
-    with transaction.atomic():
-        # Missing case is valid at draft creation; an explicit choice must stay valid
-        # even if the definition changed between input validation and this transaction.
-        case_field = get_program_case_field(program, for_update=True)
-        if case_field is not None:
-            for item in values_data:
-                if item["field"].pk == case_field.pk:
-                    try:
-                        validate_case_value(case_field, item.get("value_text"))
-                    except DjangoValidationError as error:
-                        raise ValidationError({"program_field_values": error.messages})
-        project = Project.objects.create(
-            leader=user,
-            draft=True,
-            is_public=False,
-            **project_data,
-        )
-        program_link = PartnerProgramProject.objects.create(
-            partner_program=program,
-            project=project,
-        )
+    # An empty draft can omit a case. Validate any explicit case selection.
+    case_field = get_program_case_field(program, for_update=True)
+    if case_field is not None:
+        for item in values_data:
+            if item["field"].pk == case_field.pk and item.get("value_text"):
+                try:
+                    validate_case_value(case_field, item["value_text"])
+                except DjangoValidationError as error:
+                    raise ValidationError({"program_field_values": error.messages})
+    source = Project.objects.create(leader=user, draft=True, is_public=False, **project_data)
+    project = (
+        copy_project(source, leader=user, collaborators=source.collaborator_set.all())
+        if program.is_competitive
+        else source
+    )
+    program_link = _attach_project(program, project, source)
 
-        profile = PartnerProgramUserProfile.objects.filter(
-            user=user,
-            partner_program=program,
-        ).first()
-        if profile:
-            profile.project = project
-            profile.save(update_fields=["project"])
-
-        value_objs = [
+    PartnerProgramFieldValue.objects.bulk_create(
+        [
             PartnerProgramFieldValue(
                 program_project=program_link,
                 field=item["field"],
-                value_text=item.get("value_text") or "",
+                value_text=item["value_text"],
             )
             for item in values_data
+            if item.get("value_text")
         ]
-        if value_objs:
-            PartnerProgramFieldValue.objects.bulk_create(value_objs)
+    )
 
     return ProgramProjectApplicationResult(project=project, program_link=program_link)

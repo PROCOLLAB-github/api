@@ -1,10 +1,12 @@
 """Real parent change POST + inline formset, for generic and reserved case values."""
 
-from django.test import TestCase
+from django.contrib import admin
+from django.core.exceptions import PermissionDenied
+from django.test import RequestFactory, TestCase
 from django.urls import reverse
 from django.utils import timezone
 
-from partner_programs.models import PartnerProgramFieldValue
+from partner_programs.models import PartnerProgramFieldValue, PartnerProgramProject
 from partner_programs.tests.helpers import (
     create_partner_program,
     create_program_field,
@@ -153,6 +155,50 @@ class FieldValueAdminFlow:
         data = self.payload(submitted=False)
         data[f"{self.prefix}-0-DELETE"] = "on"
         self.assert_rejected(data, submitted=True)
+
+    def test_legacy_admin_cannot_unsubmit_reassign_or_delete_frozen_link(self):
+        self.assertIsNone(self.link.is_application_copy)
+        original_project = self.link.project
+        self.freeze()
+        another_link = create_program_project(create_partner_program())
+        data = self.payload(submitted=False)
+        data.update(project=another_link.project_id, partner_program=another_link.partner_program_id)
+        self.assertEqual(self.client.post(self.url, data).status_code, 302)
+
+        self.link.refresh_from_db()
+        self.value.refresh_from_db()
+        self.assertTrue(self.link.submitted)
+        self.assertEqual(self.link.project_id, original_project.pk)
+        self.assertEqual(self.link.partner_program_id, self.program.pk)
+        self.assertEqual(self.value.value_text, "rgdftb")
+        self.assertEqual(
+            self.client.post(
+                reverse("admin:projects_project_change", args=[original_project.pk]),
+                {"name": "Попытка правки", "_save": "1"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                reverse("admin:partner_programs_partnerprogramproject_delete", args=[self.link.pk]),
+                {"post": "yes"},
+            ).status_code,
+            403,
+        )
+        self.assertTrue(PartnerProgramProject.objects.filter(pk=self.link.pk, submitted=True).exists())
+
+    def test_stale_legacy_admin_form_cannot_unsubmit_frozen_link(self):
+        stale = PartnerProgramProject.objects.get(pk=self.link.pk)
+        self.freeze()
+        request = RequestFactory().post(self.url)
+        request.user = self.user
+        model_admin = admin.site._registry[PartnerProgramProject]
+
+        with self.assertRaises(PermissionDenied):
+            model_admin.save_model(request, stale, form=None, change=True)
+
+        self.link.refresh_from_db()
+        self.assertTrue(self.link.submitted)
 
     def test_unchanged_submitted_inline_allows_unrelated_parent_metadata_edit(self):
         self.freeze()

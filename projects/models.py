@@ -361,13 +361,13 @@ class Collaborator(models.Model):
             )
 
         from projects.team_errors import TeamError
-        from projects.team_policy import validate_legacy_admission_to_solution_program
+        from projects.team_policy import validate_legacy_project_admission
 
         if not self.pk or not type(self).objects.filter(
             pk=self.pk, project_id=self.project_id, user_id=self.user_id
         ).exists():
             try:
-                validate_legacy_admission_to_solution_program(
+                validate_legacy_project_admission(
                     self.project, [self.user_id], lock=False
                 )
             except TeamError as error:
@@ -379,10 +379,10 @@ class Collaborator(models.Model):
 
     @transaction.atomic
     def save(self, *args, **kwargs):
-        from projects.team_policy import lock_legacy_solution_programs
+        from projects.team_policy import lock_legacy_project_admission_programs
 
         if self.project_id:
-            lock_legacy_solution_programs(self.project_id)
+            lock_legacy_project_admission_programs(self.project_id)
         self.full_clean()
         return super().save(*args, **kwargs)
 

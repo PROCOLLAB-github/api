@@ -17,6 +17,7 @@ from partner_programs.serializers import (
 from partner_programs.services.case_fields import validate_case_before_submission, validate_case_value
 from projects.models import Project
 from projects.access import has_program_link_read_access
+from projects.team_policy import validate_program_users
 
 
 class AmbiguousProgramLink(APIException):
@@ -183,6 +184,9 @@ def submit_program_project(link_id, user):
     _, errors = submission_field_checks(fields, values)
     if errors:
         raise ValidationError({"detail": errors[0]})
+    validate_program_users(
+        program, project_id=project.pk, user_ids=project_member_ids(project), lock=True
+    )
     mark_program_link_submitted(link)
 
 
@@ -219,3 +223,6 @@ def mark_program_link_submitted(link):
     link.datetime_submitted = timezone.now()
     link.submitted_form = program_link_form_definition(link.partner_program)
     link.save(update_fields=["submitted", "submitted_form", "datetime_submitted", "datetime_updated"])
+    Project.objects.filter(pk=link.project_id, draft=True).update(
+        draft=False, datetime_updated=link.datetime_submitted
+    )

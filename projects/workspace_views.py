@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from rest_framework import generics, status
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -6,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from projects.models import Project
+from projects.team_policy import require_editable_submission
 from projects.pagination import ProjectsPagination, SubscribedProjectsPagination
 from projects.workspace_selectors import (
     filter_workspace_visible_projects,
@@ -125,8 +127,10 @@ class ProjectWorkspaceDetailView(APIView):
         )
         return Response(serializer.data)
 
+    @transaction.atomic
     def patch(self, request, project_id):
         project = self.get_object(request, project_id)
+        project = get_object_or_404(Project.objects.select_for_update(no_key=True), pk=project.pk)
         if not (
             request.user.is_staff
             or request.user.is_superuser
@@ -134,6 +138,7 @@ class ProjectWorkspaceDetailView(APIView):
         ):
             raise PermissionDenied("Редактировать проект может только руководитель.")
 
+        require_editable_submission(project)
         serializer = ProjectWorkspaceUpdateSerializer(
             project,
             data=request.data,

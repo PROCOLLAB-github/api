@@ -12,7 +12,7 @@ from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, permissions, status, viewsets
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.generics import ListAPIView
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -20,9 +20,9 @@ from core.permissions import IsStaffOrReadOnly
 from core.services import add_view
 from partner_programs.models import (
     PartnerProgram,
-    PartnerProgramProject,
     PartnerProgramUserProfile,
 )
+from partner_programs.services.project_apply import assign_existing_project
 from projects.access import has_program_link_read_access
 from projects.exceptions import CollaboratorDoesNotExist
 from projects.cover_reset import reset_project_cover
@@ -67,7 +67,7 @@ from projects.serializers import (
     ProjectSubscribersListSerializer,
     ResourceSerializer,
 )
-from projects.team_policy import validate_legacy_admission_to_solution_program
+from projects.team_policy import require_editable_submission, validate_legacy_project_admission
 from users.models import LikesOnProject
 from users.serializers import UserListSerializer
 from vacancy.serializers import VacancyResponseManagerSerializer
@@ -157,6 +157,12 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
     ]
     serializer_class = ProjectDetailSerializer
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.request.method not in SAFE_METHODS:
+            queryset = queryset.select_for_update(no_key=True)
+        return queryset
+
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
         context = self.get_serializer_context()
@@ -176,6 +182,7 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
         serializer = self.get_serializer(instance, context=context)
         return Response(serializer.data)
 
+    @transaction.atomic
     def put(self, request, pk, **kwargs):
         # fixme: add partner_program_id to docs
         try:
@@ -194,6 +201,7 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
         check_related_fields_update(request.data, pk)
         return super(ProjectDetail, self).put(request, pk)
 
+    @transaction.atomic
     def patch(self, request, pk, **kwargs):
         # fixme: add partner_program_id to docs
         try:
@@ -211,6 +219,10 @@ class ProjectDetail(generics.RetrieveUpdateDestroyAPIView):
             )
         check_related_fields_update(request.data, pk)
         return super(ProjectDetail, self).patch(request, pk)
+
+    @transaction.atomic
+    def delete(self, request, *args, **kwargs):
+        return super().delete(request, *args, **kwargs)
 
 
 class ProjectResetCover(generics.GenericAPIView):
@@ -301,13 +313,14 @@ class ProjectCollaborators(generics.GenericAPIView):
         instance = self.get_object()
         project = Project.objects.select_for_update().get(pk=instance.pk)
         self.check_object_permissions(request, project)
+        require_editable_submission(project)
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         collaborators = serializer.validated_data["collaborator_set"]
         ids = {collaborator["user"]["id"] for collaborator in collaborators}
         if User.objects.filter(pk__in=ids).count() != len(ids):
             raise ValidationError({"collaborators": "Выберите существующих пользователей."})
-        validate_legacy_admission_to_solution_program(project, ids)
+        validate_legacy_project_admission(project, ids)
         for collaborator in collaborators:
             Collaborator.objects.get_or_create(
                 project=project, user_id=collaborator["user"]["id"],
@@ -315,11 +328,15 @@ class ProjectCollaborators(generics.GenericAPIView):
             )
         return Response(status=200)
 
+    @transaction.atomic
     def delete(self, request, pk: int):
         """delete collaborator from project"""
         requested_collab_id: int = int(self.request.query_params.get("id"))
 
-        project_id, leader_id = self._project_data(pk)
+        project = get_object_or_404(Project.objects.select_for_update(no_key=True), pk=pk)
+        self.check_object_permissions(request, project)
+        require_editable_submission(project)
+        project_id, leader_id = project.pk, project.leader_id
         existing_collab_id = self._collabs_queryset(
             project_id, requested_collab_id, leader_id
         )
@@ -342,14 +359,6 @@ class ProjectCollaborators(generics.GenericAPIView):
 
         existing_collab_id.delete()
         return Response(status=204)
-
-    def _project_data(
-        self, project_pk: int
-    ) -> tuple[Annotated[int, "ID проекта"], Annotated[int, "ID лидера проекта"]]:
-        project = get_object_or_404(
-            Project.objects.select_related("leader"), id=project_pk
-        )
-        return project.id, project.leader.id
 
     @staticmethod
     def _collabs_queryset(project_id: int, requested_id: int, leader_id: int) -> QuerySet:
@@ -503,15 +512,17 @@ class ProjectUnsubscribe(APIView):
 class LeaveProject(generics.GenericAPIView):
     permission_classes = [IsAuthenticated]
 
+    @transaction.atomic
     def delete(self, request, project_pk: int) -> Response:
+        project = get_object_or_404(Project.objects.select_for_update(no_key=True), pk=project_pk)
         current_user_id = self.request.user.id
         collaborator = get_object_or_404(
             Collaborator.objects.all(),
             project_id=project_pk,
             user_id=current_user_id,
         )
-        project = Project.objects.select_related("leader").get(id=project_pk)
-        if project.leader.id == current_user_id:
+        require_editable_submission(project)
+        if project.leader_id == current_user_id:
             return Response(
                 {
                     "error": "You can't leave if you are a leader of a project. "
@@ -589,10 +600,13 @@ class SwitchLeaderRole(generics.GenericAPIView):
 
     @staticmethod
     def _get_project(project_pk: int) -> Project:
-        return get_object_or_404(Project.objects.all(), id=project_pk)
+        return get_object_or_404(Project.objects.select_for_update(no_key=True), id=project_pk)
 
+    @transaction.atomic
     def patch(self, request, project_pk: int, user_to_leader_pk: int) -> Response:
         project = self._get_project(project_pk)
+        self.check_object_permissions(request, project)
+        require_editable_submission(project)
 
         new_leader_id = user_to_leader_pk
 
@@ -610,96 +624,28 @@ class SwitchLeaderRole(generics.GenericAPIView):
 
 
 class DuplicateProjectView(APIView):
-    permission_classes = [IsAuthenticated, CanBindProjectToProgram]
-
-    @staticmethod
-    def _copy_collaborators(original_project: Project, new_project: Project) -> None:
-        """
-        Copy all collaborators from the source project to the duplicated one.
-        Keep the leader collaborator (auto-created by signal) in sync with the original.
-        """
-        leader_id = new_project.leader_id
-        collaborators_to_create: list[Collaborator] = []
-        leader_collaborator = None
-
-        for collaborator in original_project.collaborator_set.select_related(
-            "user"
-        ).all():
-            if collaborator.user_id == leader_id:
-                leader_collaborator = collaborator
-                continue
-
-            collaborators_to_create.append(
-                Collaborator(
-                    user=collaborator.user,
-                    project=new_project,
-                    role=collaborator.role,
-                    specialization=collaborator.specialization,
-                )
-            )
-
-        if collaborators_to_create:
-            Collaborator.objects.bulk_create(collaborators_to_create)
-
-        if leader_collaborator:
-            Collaborator.objects.update_or_create(
-                user_id=leader_id,
-                project=new_project,
-                defaults={
-                    "role": leader_collaborator.role,
-                    "specialization": leader_collaborator.specialization,
-                },
-            )
+    permission_classes = [IsAuthenticated]
 
     @swagger_auto_schema(
         request_body=ProjectDuplicateRequestSerializer,
-        responses={201: ProjectDuplicateRequestSerializer(), 400: "Validation error"},
-        operation_description="Дублирует проект и привязывает его к указанной партнёрской программе",
+        responses={200: "Существующая заявка", 201: "Черновик заявки", 400: "Ошибка проверки"},
+        operation_description="Создаёт копию проекта для партнёрской программы",
     )
     def post(self, request):
-        serializer = ProjectDuplicateRequestSerializer(
-            data=request.data, context={"request": request}
-        )
+        serializer = ProjectDuplicateRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-
-        original_project = get_object_or_404(Project, id=data["project_id"])
-        partner_program = get_object_or_404(PartnerProgram, id=data["partner_program_id"])
-
-        with transaction.atomic():
-            new_project = Project.objects.create(
-                name=original_project.name,
-                description=original_project.description,
-                region=original_project.region,
-                hidden_score=original_project.hidden_score,
-                actuality=original_project.actuality,
-                target_audience=original_project.target_audience,
-                trl=original_project.trl,
-                implementation_deadline=original_project.implementation_deadline,
-                problem=original_project.problem,
-                industry=original_project.industry,
-                image_address=original_project.image_address,
-                leader=request.user,
-                draft=True,
-                is_public=False,
-                is_company=original_project.is_company,
-                cover_image_address=original_project.cover_image_address,
-                cover=original_project.cover,
-            )
-
-            self._copy_collaborators(original_project, new_project)
-
-            program_link = PartnerProgramProject.objects.create(
-                partner_program=partner_program, project=new_project
-            )
-
+        link, created = assign_existing_project(
+            project_id=data["project_id"], program_id=data["partner_program_id"], user=request.user
+        )
         return Response(
             {
-                "new_project_id": new_project.id,
-                "program_link_id": program_link.id,
-                "partner_program": partner_program.name,
+                "new_project_id": link.project_id,
+                "program_link_id": link.pk,
+                "partner_program": link.partner_program.name,
+                "can_edit": not link.submitted,
             },
-            status=status.HTTP_201_CREATED,
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
         )
 
 
