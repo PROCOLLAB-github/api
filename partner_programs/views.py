@@ -59,7 +59,9 @@ from partner_programs.services import (
 from partner_programs.project_form_policy import project_sections, visible_project_fields
 from partner_programs.serializers import PartnerProgramFieldValueUpdateSerializer
 from partner_programs.services.project_fields import (
+    get_program_link,
     program_link_fields,
+    require_link_leader,
     resolve_legacy_program_link,
     submit_program_project,
     update_program_link_fields,
@@ -459,6 +461,24 @@ class PartnerProgramProjectSubmitView(GenericAPIView):
     queryset = PartnerProgramProject.objects.all()
 
     def post(self, request, pk, *args, **kwargs):
+        # An old production tab sends the last project PUT *after* this POST.
+        # Reject it before freezing the link. The web origin only identifies the
+        # affected client, never grants access. Other API clients keep their URL.
+        if not kwargs.get("saved_project") and (
+            request.headers.get("Origin") == "https://app.procollab.ru"
+            or request.headers.get("Referer", "").startswith("https://app.procollab.ru/")
+        ):
+            require_link_leader(get_program_link(pk), request.user)
+            return Response(
+                {
+                    "code": "project_editor_update_required",
+                    "detail": (
+                        "Проект не сдан. Сохраните черновик, обновите страницу "
+                        "и повторите сдачу."
+                    ),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
         submit_program_project(pk, request.user)
         return Response({"detail": "Проект успешно сдан на проверку."})
 

@@ -511,6 +511,12 @@ urlpatterns = [
         name="partner-program-project-submit",
     ),
     path(
+        "partner-program-projects/<int:pk>/submit-saved/",
+        program_view(PartnerProgramProjectSubmitView, project_link=True),
+        {"saved_project": True},
+        name="partner-program-project-submit-saved",
+    ),
+    path(
         "partner-program-projects/<int:pk>/fields/",
         program_view(PartnerProgramProjectFieldsView, project_link=True),
         name="partner-program-project-fields",
