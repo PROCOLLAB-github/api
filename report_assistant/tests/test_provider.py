@@ -46,6 +46,7 @@ def completion(text, incoming=2000, outgoing=200):
 
 @override_settings(
     REPORT_ASSISTANT_ENABLED=True,
+    REPORT_ASSISTANT_V2_ENABLED=False,
     REPORT_AI_API_KEY="test-key",
     REPORT_AI_FOLDER_ID="test-folder",
     REPORT_AI_EXPIRES_AT="",

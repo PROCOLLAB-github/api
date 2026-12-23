@@ -5,6 +5,7 @@ import sys
 from collections import Counter
 from datetime import datetime, time, timedelta
 from io import BytesIO
+from math import isclose
 from time import monotonic
 from uuid import uuid4
 
@@ -50,17 +51,24 @@ def verify():
         check(response.status_code == 200, "Download failed")
         sheet = load_workbook(BytesIO(response.content), read_only=True).active
         rows = list(sheet.values)
-        end = 6 + len(report["rows"])
+        shares = report.get("share_requested")
+        first = 7 if shares else 6
+        end = first + len(report["rows"])
         check(
             rows[1][1] == report["program"]
             and rows[2][1] == report["period"]
             and rows[3][1] == report["generated_at"],
             "Workbook header differs",
         )
-        check(
-            [list(r) for r in rows[6:end]] == report["rows"] and rows[end][1] == report["total"],
-            "Workbook values differ",
-        )
+        check(list(rows[first - 1]) == report["columns"], "Workbook columns differ")
+        check(rows[end][:2] == ("Итого", report["total"]), "Workbook totals differ")
+        expected = [r[:2] for r in report["rows"]]
+        check([list(r[:2]) for r in rows[first:end]] == expected, "Workbook values differ")
+        if shares:
+            base = report["base_total"]
+            check(rows[5] == ("Основание доли", report["base_label"], base), "Workbook base differs")
+            for row in rows[first:end + 1]:
+                check(isclose(row[2], row[1] / base) if base else row[2] is None, "Workbook share differs")
         sys.stdout.write(f"Report + Excel verified in {int((monotonic() - started) * 1000)} ms\n")
         return report, result.data["context"]
 
@@ -154,7 +162,7 @@ def verify():
                 "Control totals",
             )
             filtered, _ = ask(program, "Только Логистика", context)
-            check(filtered["total"] == 52 and "8 работ" in filtered["notes"][0], "Unknown cases")
+            check(filtered["total"] == 52 and any("8 работ" in n for n in filtered["notes"]), "Unknown cases")
             users, context = ask(program, "Сколько из зарегистрировавшихся в декабре сейчас без команды?")
             grouped, _ = ask(program, "Разбей по городам", context)
             check(
@@ -162,6 +170,20 @@ def verify():
                 and sorted(r[1] for r in grouped["rows"]) == [7, 12, 15],
                 "Control group totals",
             )
+            if settings.REPORT_ASSISTANT_V2_ENABLED:
+                share, _ = ask(program, "Сколько участников из москвы в процентах и количестве")
+                check((share["total"], share["base_total"], share["share"]) == (76, 95, 80), "City share")
+                subset, _ = ask(program, "Сколько из них из Москвы, числом и в процентах?", context)
+                check(
+                    (subset["total"], subset["base_total"], subset["share"]) == (15, 34, 44.1),
+                    "Previous population lost",
+                )
+                cities, _ = ask(program, "Разбей по городам и добавь доли", context)
+                check(
+                    cities["base_total"] == 34 and sorted(r[1] for r in cities["rows"]) == [7, 12, 15],
+                    "City share grouping",
+                )
+                sys.stdout.write(f"{mode}: city share, follow-up, grouping and numeric Excel verified\n")
             program.managers.remove(actor)
             url = f"/programs/{program.pk}/report-assistant/{cases['id']}/excel/"
             check(client.get(url, **options).status_code == 403, "Revoked access")

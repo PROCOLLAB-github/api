@@ -12,11 +12,14 @@ from django.utils import timezone
 
 from partner_programs.models import PartnerProgram
 from partner_programs.permissions import active_programs
+from partner_programs.services import report_parser_v2
+from partner_programs.services.report_catalog import new_plan
 from partner_programs.services.report_parser import parse_message
 
 from . import provider
 from .calculations import MSK, calculate
-from .errors import Clarification, ReportError
+from .calculations_v2 import calculate_v2
+from .errors import Clarification, InvalidProposal, ReportError
 from .excel import excel_response
 from .models import ReportAttempt, ReportResult
 
@@ -125,7 +128,7 @@ def _attempt_id(user, program, request_id):
     return uuid5(NAMESPACE_URL, f"report/{user.pk}/{program.pk}/{key}")
 
 
-def _answer(user, program, payload, ctx, now, attempt, message):
+def _answer_v1(user, program, payload, ctx, now, attempt, message):
     if payload.get("refresh"):
         if not ctx["ready"]:
             raise ReportError("Сначала сформируйте отчет.")
@@ -152,6 +155,83 @@ def _answer(user, program, payload, ctx, now, attempt, message):
     ctx.update(state=state, ready=parsed["kind"] == "report")
     parsed["context"] = signing.dumps(ctx, salt=SALT, compress=True) if state else None
     return parsed
+
+
+def _metric(state):
+    return state.get("metric") or state.get("report") or ""
+
+
+def _upgrade(state):
+    if not state or state.get("v") == 2:
+        return state
+    plan = new_plan(state["report"])
+    group = state.get("group_by")
+    group = {"case": "original_case", "none": None}.get(group, group)
+    plan.update(start=state.get("start"), end=state.get("end"), group_by=group)
+    for field in ("city", "team", "case"):
+        if state.get(field):
+            plan["filters"].append(["original_case" if field == "case" else field, "eq", state[field]])
+    return plan
+
+
+def _answer_v2(user, program, payload, ctx, now, attempt, message):
+    previous = _upgrade(ctx["state"])
+    if payload.get("refresh"):
+        if not ctx["ready"]:
+            raise ReportError("Сначала сформируйте отчет.")
+        parsed = {"kind": "report", "plan": previous, "pending": None, "message": "", "choices": []}
+    else:
+        options = {
+            "today": now.date(), "years": _years(program, now), "competitive": program.is_competitive,
+        }
+        infer = partial(provider.infer_v2, attempt) if provider.ai_enabled() else None
+        try:
+            parsed = report_parser_v2.parse_message(
+                message, previous, ctx.get("pending"), infer=infer, **options,
+            )
+        except InvalidProposal:
+            parsed = report_parser_v2.unsupported("invalid_plan")
+        except ReportError as error:
+            if error.status != 503 or error.detail != provider.UNAVAILABLE:
+                raise
+            # Use only the fully grounded local interpretation when transport fails.
+            parsed = report_parser_v2.parse_message(message, previous, ctx.get("pending"), **options)
+            if parsed["kind"] == "unsupported":
+                raise
+    plan, pending = parsed.pop("plan"), parsed.pop("pending")
+    attempt.metric = _metric(plan or (pending or {}).get("plan") or previous)
+    if parsed["kind"] == "report":
+        program = require_program(user, program.pk)
+        if plan["metric"] == "submissions" and not program.is_competitive:
+            parsed.update(kind="unsupported", message="В этой программе сдача решений не предусмотрена.",
+                          reason="no_submissions")
+        else:
+            try:
+                parsed["report"] = calculate_v2(program, plan, timezone.now(), attempt.pk)
+                parsed["message"] = "Отчет готов."
+                ctx.update(state=plan, ready=True, pending=None)
+            except Clarification as clarification:
+                if clarification.slot:
+                    parsed = report_parser_v2.value_clarification(plan, clarification)
+                    pending = parsed.pop("pending")
+                    parsed.pop("plan")
+                else:
+                    parsed.update(kind="clarify", message=str(clarification), choices=clarification.choices)
+    if parsed["kind"] == "clarify":
+        ctx["pending"] = pending
+    require_program(user, program.pk)
+    parsed["context"] = signing.dumps(ctx, salt=SALT, compress=True) if ctx["state"] or ctx.get("pending") else None
+    return parsed
+
+
+def _answer(user, program, payload, ctx, now, attempt, message):
+    state = ctx["state"]
+    enabled = getattr(settings, "REPORT_ASSISTANT_V2_ENABLED", True)
+    if enabled and not (state.get("pending_period") or state.get("pending_groups")):
+        return _answer_v2(user, program, payload, ctx, now, attempt, message)
+    if state.get("v") == 2 or ctx.get("pending"):
+        raise ReportError("Настройки помощника обновились. Начните новый запрос.")
+    return _answer_v1(user, program, payload, ctx, now, attempt, message)
 
 
 def ask(user, pk, payload, source):
@@ -186,7 +266,7 @@ def ask(user, pk, payload, source):
         defaults={
             "scenario": ctx["scenario"],
             "source": source,
-            "metric": ctx["state"].get("report") or "",
+            "metric": _metric(ctx["state"]),
             "retry": payload.get("retry", False),
             "refresh": payload.get("refresh", False),
         },

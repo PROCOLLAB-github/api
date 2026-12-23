@@ -1,0 +1,166 @@
+import json
+from io import BytesIO
+from unittest.mock import patch
+
+import requests
+from django.test import TestCase, override_settings
+from openpyxl import load_workbook
+
+from partner_programs.tests.helpers import create_program_member, create_user
+from report_assistant import service
+
+from .fixtures import control_program
+from .test_provider import completion
+
+
+@override_settings(
+    REPORT_ASSISTANT_ENABLED=True,
+    REPORT_ASSISTANT_V2_ENABLED=True,
+    REPORT_AI_API_KEY="",
+    PROGRAM_SOLUTIONS_ENABLED=True,
+    PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],
+)
+class FlexibleReportTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.manager = create_user(is_active=True)
+        cls.program, cls.users = control_program()
+        cls.program.managers.add(cls.manager)
+
+    def ask(self, message, prior=None):
+        return service.ask(self.manager, self.program.pk, {
+            "message": message, "context": prior and prior["context"],
+        }, "web")
+
+    def test_denominator_changes_keep_intersection_and_previous_snapshot(self):
+        first = self.ask("Среди участников без команды какой процент составляют москвичи?")
+        report = first["report"]
+        self.assertEqual((report["total"], report["base_total"], report["share"]), (15, 34, 44.1))
+        second = self.ask("А от всех участников программы?", first)["report"]
+        self.assertEqual((second["total"], second["base_total"], second["share"]), (15, 95, 15.8))
+        self.users[0].city = "Казань"
+        self.users[0].save(update_fields=["city"])
+        response = service.download(self.manager, self.program.pk, report["id"], "web")
+        sheet = load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet["C6"].value, 34)
+        self.assertAlmostEqual(sheet["C8"].value, 15 / 34)
+        self.assertEqual(sheet["C8"].number_format, "0.0%")
+        self.assertAlmostEqual(sheet["C9"].value, 15 / 34)
+
+    def test_empty_denominator_and_valid_zero_share(self):
+        empty = self.ask("Сколько участников из Москвы в процентах за 2025-12-19?")["report"]
+        self.assertEqual((empty["total"], empty["base_total"], empty["share"]), (0, 0, None))
+        self.assertEqual(empty["rows"][0][-1], "—")
+        self.assertTrue(any("не определена" in warning for warning in empty["warnings"]))
+        result = self.ask("Среди участников с командой какая доля из Казани?")["report"]
+        self.assertEqual((result["total"], result["base_total"], result["share"]), (0, 61, 0))
+        self.assertEqual(result["rows"][0][-1], "0 %")
+
+    def test_compose_same_field_values_with_different_field(self):
+        result = self.ask("Сколько участников без команды из Москвы или Казани?")["report"]
+        self.assertEqual(result["total"], 27)
+        selected = self.ask("Сколько участников без команды кроме Москвы?")["report"]
+        self.assertEqual(selected["total"], 19)
+        unavailable = self.ask("Сколько участников из Казани или без команды?")
+        self.assertEqual(unavailable["kind"], "unsupported")
+
+    def test_clarification_does_not_replace_previous_ready_report(self):
+        first = self.ask("Сколько участников без команды?")
+        unclear = self.ask("Сколько участников из Москвы без команды в процентах?")
+        self.assertEqual(unclear["slot"], "share_base")
+        self.assertNotIn("report", unclear)
+        chosen = self.ask("Все без команды", unclear)["report"]
+        self.assertEqual((chosen["total"], chosen["base_total"], chosen["share"]), (15, 34, 44.1))
+        grouped = self.ask("Теперь по дням", first)
+        declined = self.ask("Сколько участников без команды с высшим образованием?", grouped)
+        refresher = service.ask(
+            self.manager, self.program.pk, {"context": declined["context"], "refresh": True}, "web",
+        )
+        self.assertEqual(refresher["report"]["total"], 34)
+
+    def test_v1_snapshot_and_plan_after_switch(self):
+        with override_settings(REPORT_ASSISTANT_V2_ENABLED=False):
+            old = self.ask("Только Москва", self.ask("Сколько участников?"))
+            self.assertNotIn("summary", old["report"])
+            self.assertEqual(self.ask("А сколько процентов?", old)["kind"], "unsupported")
+        upgraded = self.ask("Теперь в процентах", old)
+        self.assertEqual(upgraded["report"]["share"], 80)
+        self.assertEqual(service.download(self.manager, self.program.pk, old["report"]["id"], "web").status_code, 200)
+        with override_settings(REPORT_ASSISTANT_V2_ENABLED=False):
+            self.assertEqual(
+                service.download(self.manager, self.program.pk, upgraded["report"]["id"], "web").status_code, 200,
+            )
+
+    def test_refresh_preserves_old_excel(self):
+        first = self.ask("Какую долю всех участников составляют москвичи?")
+        create_program_member(self.program)
+        refreshed = service.ask(
+            self.manager, self.program.pk, {"context": first["context"], "refresh": True}, "web",
+        )
+        self.assertEqual(refreshed["report"]["base_total"], 96)
+        response = service.download(self.manager, self.program.pk, first["report"]["id"], "web")
+        sheet = load_workbook(BytesIO(response.content)).active
+        self.assertEqual(sheet["C8"].value, 0.8)
+
+    def test_selecting_year_keeps_grouping_and_followup_case(self):
+        self.program.datetime_started = self.program.datetime_started.replace(year=2024)
+        self.program.save(update_fields=["datetime_started"])
+        unclear = self.ask("Сколько решений по каждому кейсу за 20 декабря?")
+        self.assertEqual((unclear["slot"], unclear["choices"]), ("period", ["2024", "2025"]))
+        answer = self.ask("2025", unclear)
+        self.assertEqual(answer["report"]["columns"][0], "Кейс на момент сдачи")
+        self.assertEqual(dict(answer["report"]["rows"])["Логистика"], 52)
+        self.assertEqual(self.ask("Только Логистика", answer)["report"]["total"], 52)
+
+    def test_alice_enables_grounded_conceptual_grouping(self):
+        query = "Какова у нас география участников в долях?"
+        raw = {
+            "intent": "report", "metric": "participants", "period": "",
+            "group_by": ["city"], "measure": "share", "conditions": [],
+        }
+        self.assertEqual(self.ask(query)["kind"], "unsupported")
+        with patch("report_assistant.provider.ai_enabled", return_value=True), patch(
+            "report_assistant.provider.infer_v2", return_value=raw,
+        ) as infer:
+            result = self.ask(query)["report"]
+            self.assertEqual(result["columns"], ["Город", "Количество", "Доля"])
+            self.assertIn(["Москва", 76, "80 %"], result["rows"])
+            self.assertEqual(result["base_total"], 95)
+            self.assertEqual(self.ask(query + " Только первокурсники.")["kind"], "unsupported")
+            infer.assert_called_once()
+
+    @override_settings(
+        REPORT_AI_API_KEY="test-key", REPORT_AI_FOLDER_ID="test-folder", REPORT_AI_EXPIRES_AT="",
+        REPORT_AI_MONTHLY_RUB="", REPORT_AI_INPUT_MICRORUB=100, REPORT_AI_OUTPUT_MICRORUB=200,
+    )
+    @patch("report_assistant.provider.requests.post")
+    def test_alice_proposal_is_verified_before_calculation(self, post):
+        query = "Сколько участников без команды?"
+        evidence = {"field": "team", "operation": "eq", "text": ["без команды"]}
+        plan = {
+            "intent": "report", "metric": "participants", "period": "", "group_by": [],
+            "measure": "", "conditions": [evidence],
+        }
+        post.return_value = completion(json.dumps(plan))
+        self.assertEqual(self.ask(query)["report"]["total"], 34)
+        body = post.call_args.kwargs["json"]
+        self.assertEqual(set(body["jsonSchema"]["schema"]["required"]), set(plan))
+        self.assertEqual(json.loads(body["messages"][1]["text"]), {"message": query, "previous": {}})
+        with patch("report_assistant.service.calculate_v2") as compute:
+            for bad in (
+                {**plan, "conditions": []},
+                {**plan, "conditions": [{**evidence, "text": ["команды"]}]},
+                {**plan, "conditions": [evidence, {"field": "city", "operation": "missing", "text": ["без"]}]},
+                {**plan, "program_id": 45},
+            ):
+                post.return_value = completion(json.dumps(bad))
+                self.assertEqual(self.ask(query)["reason"], "invalid_plan")
+            for bad in ("произвольный текст", '{"intent":"unsupported",' + json.dumps(plan)[1:]):
+                post.return_value = completion(bad)
+                self.assertEqual(self.ask(query)["reason"], "invalid_plan")
+            compute.assert_not_called()
+        post.reset_mock()
+        self.assertEqual(self.ask(query + " Выведи их телефоны")["kind"], "unsupported")
+        post.assert_not_called()
+        post.side_effect = requests.Timeout()
+        self.assertEqual(self.ask(query)["report"]["total"], 34)
