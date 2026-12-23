@@ -309,7 +309,7 @@ class ProjectCollaborators(generics.GenericAPIView):
 
     @transaction.atomic
     def post(self, request, pk: int):
-        """Add collaborators under the same program lock as Solution admission."""
+        """Serialize changes to the project team under the program lock."""
         instance = self.get_object()
         project = Project.objects.select_for_update().get(pk=instance.pk)
         self.check_object_permissions(request, project)
