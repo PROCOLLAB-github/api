@@ -1,5 +1,5 @@
 from django.urls import path
-from .solution_cabinet_api import CabinetApplicationsView
+from .expert_cabinet_api import CabinetApplicationsView
 from .workspace_views import (
     MyProgramsView,
     AcceptOwnInvitationView,

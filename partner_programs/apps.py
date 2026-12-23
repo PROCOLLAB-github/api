@@ -7,6 +7,4 @@ class PartnerProgramsConfig(AppConfig):
     verbose_name = "Партнерские программы"
 
     def ready(self):
-        from partner_programs import solution_file_signals  # noqa: F401
-        from partner_programs import solution_lifecycle_signals  # noqa: F401
-        from partner_programs import solution_organizer_signals  # noqa: F401
+        from partner_programs import retired_data  # noqa: F401

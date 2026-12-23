@@ -2,11 +2,13 @@ from math import isfinite
 
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q, QuerySet
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from partner_programs.models import PartnerProgram, PartnerProgramProject
+from partner_programs.permissions import active_programs
 from partner_programs.serializers import ProgramProjectFilterRequestSerializer
 from partner_programs.utils import filter_program_projects_by_field_name
 from projects.models import Collaborator, Project
@@ -34,7 +36,7 @@ class EvaluationDeadlinePassed(Exception):
 
 
 def get_rate_program(program_id: int) -> PartnerProgram:
-    return PartnerProgram.objects.get(pk=program_id)
+    return get_object_or_404(active_programs(PartnerProgram.objects.all()), pk=program_id)
 
 
 def extract_project_rate_filters(method: str, data) -> dict:
@@ -198,11 +200,14 @@ def _prepare_project_score_data(
     if partner_program_ids.count() != 1:
         raise ValueError("All criteria must belong to the same program")
 
-    program = PartnerProgram.objects.select_for_update().get(
-        pk=partner_program_ids.first()
+    program = (
+        active_programs(PartnerProgram.objects.select_for_update())
+        .filter(pk=partner_program_ids.first())
+        .first()
     )
     if (
-        not user.is_active
+        program is None
+        or not user.is_active
         or not Expert.objects.filter(user=user, programs=program).exists()
     ):
         if versioned:

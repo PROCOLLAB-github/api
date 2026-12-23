@@ -7,8 +7,7 @@ from rest_framework.response import Response
 from files.service import store_user_file, uploads_cdn
 from files.models import UserFile
 from files.serializers import UserFileSerializer
-from partner_programs.solution_errors import SolutionError
-from partner_programs.solution_files import protect_solution_file
+from partner_programs.retired_data import used_by_archived_record
 from projects.application_files import APPLICATION_FILE_IN_USE, used_by_competitive_project
 
 
@@ -55,10 +54,12 @@ class FileView(generics.GenericAPIView):
         instance = get_object_or_404(self.get_queryset().select_for_update(), link=link)
         if instance.user != request.user:
             return Response(status=status.HTTP_403_FORBIDDEN)
-        try:
-            protect_solution_file(instance)
-        except SolutionError as error:
-            return Response(error.payload, status=error.status_code)
+        if used_by_archived_record(instance.link):
+            return Response(
+                {"code": "file_in_use", "detail": "Файл используется в архивной записи.",
+                 "errors": [], "meta": {}},
+                status=status.HTTP_409_CONFLICT,
+            )
         if used_by_competitive_project(instance.link):
             return Response(
                 {"code": "project_application_file_in_use", "detail": APPLICATION_FILE_IN_USE},

@@ -9,7 +9,6 @@ from partner_programs.models import (
     PartnerProgramUserProfile,
 )
 from projects.models import Project
-from partner_programs.solution_models import ProgramSolution
 
 
 def publication_filter(now, mode):
@@ -46,30 +45,6 @@ def publish_legacy_program(program_id, *, now):
     return legacy_program_projects(program_id).update(is_public=True)
 
 
-def solution_publication_filter(now):
-    return publication_filter(now, "solution")
-
-
-def unpublished_solutions(program):
-    solutions = ProgramSolution.objects.filter(program=program, published_at__isnull=True)
-    if program.is_competitive:
-        # Несданные конкурсные черновики остаются закрытыми.
-        solutions = solutions.filter(status="submitted")
-    return solutions
-
-
-@transaction.atomic
-def publish_solution_program(program_id, *, now):
-    program = (
-        PartnerProgram.objects.select_for_update()
-        .filter(pk=program_id, **solution_publication_filter(now))
-        .first()
-    )
-    if program is None:
-        return 0
-    return unpublished_solutions(program).update(published_at=now)
-
-
 def publish_program_if_due(program, *, now=None):
     """Recheck eligibility under the program lock, without waiting for cron.
 
@@ -78,16 +53,13 @@ def publish_program_if_due(program, *, now=None):
     """
     now = timezone.now() if now is None else now
     if (
-        program.draft
+        program.solution_storage_mode != "legacy_project"
+        or program.draft
         or not program.publish_projects_after_finish
         or program.datetime_finished is None
         or program.datetime_finished > now
     ):
         return 0
-    if program.solution_storage_mode == "solution":
-        if not unpublished_solutions(program).exists():
-            return 0
-        return publish_solution_program(program.pk, now=now)
     if not legacy_program_projects(program.pk).exists():
         return 0
     return publish_legacy_program(program.pk, now=now)
@@ -114,14 +86,3 @@ def publish_finished_program_projects(now=None) -> int:
         **publication_filter(now, "legacy_project")
     ).order_by("pk")
     return sum(publish_program_if_due(program, now=now) for program in programs.iterator())
-
-
-def publish_finished_program_solutions(now=None) -> int:
-    now = timezone.now() if now is None else now
-    programs = (
-        PartnerProgram.objects.filter(**solution_publication_filter(now))
-        .order_by("pk")
-    )
-    return sum(
-        publish_program_if_due(program, now=now) for program in programs.iterator()
-    )

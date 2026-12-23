@@ -97,14 +97,7 @@ def program_participants(program_id: int):
 
 
 def program_participants_without_project(program_id: int):
-    from partner_programs.solution_participants import participant_profiles, uses_solutions
-
     profiles = _participant_profiles(program_id)
-    if uses_solutions(program_id):
-        ids = participant_profiles(program_id, profiles).filter(
-            is_project_leader=False, is_project_collaborator=False
-        ).values_list("user_id", flat=True)
-        return User.objects.filter(id__in=ids).distinct()
     leader_exists = Exists(
         PartnerProgramProject.objects.filter(
             partner_program_id=program_id,
@@ -126,16 +119,9 @@ def program_participants_without_project(program_id: int):
 
 
 def program_participants_without_project_registered_on(program_id: int, target_date):
-    from partner_programs.solution_participants import participant_profiles, uses_solutions
-
     profiles = _participant_profiles(program_id).filter(
         datetime_created__date=target_date
     )
-    if uses_solutions(program_id):
-        ids = participant_profiles(program_id, profiles).filter(
-            is_project_leader=False, is_project_collaborator=False
-        ).values_list("user_id", flat=True)
-        return User.objects.filter(id__in=ids).distinct()
     leader_exists = Exists(
         PartnerProgramProject.objects.filter(
             partner_program_id=program_id,
@@ -157,15 +143,6 @@ def program_participants_without_project_registered_on(program_id: int, target_d
 
 
 def program_participants_with_unsubmitted_project(program_id: int):
-    from partner_programs.solution_models import ProgramSolution
-    from partner_programs.solution_participants import uses_solutions
-
-    if uses_solutions(program_id):
-        draft = ProgramSolution.objects.filter(program_id=program_id, status="draft")
-        ids = _participant_profiles(program_id).values_list("user_id", flat=True)
-        return User.objects.filter(id__in=ids).filter(
-            Q(id__in=draft.values("captain_id")) | Q(id__in=draft.values("members__user_id"))
-        ).distinct()
     participant_ids = _participant_profiles(program_id).values_list(
         "user_id", flat=True
     )

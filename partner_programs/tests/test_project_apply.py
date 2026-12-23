@@ -231,8 +231,8 @@ class PartnerProgramProjectApplyAPITests(TestCase):
         self.assertEqual(Project.objects.count(), 2)
 
     def test_solution_mode_refuses_legacy_draft_and_existing_source_paths(self):
-        self.program.solution_storage_mode = "solution"
-        self.program.save(update_fields=["solution_storage_mode"])
+        # Simulate a row persisted by an earlier release.
+        type(self.program).objects.filter(pk=self.program.pk).update(solution_storage_mode="solution")
         create_program_member(self.program, user=self.user)
         source = create_project(leader=self.user)
         self.client.force_authenticate(self.user)
@@ -247,8 +247,9 @@ class PartnerProgramProjectApplyAPITests(TestCase):
             {"project_id": source.pk, "partner_program_id": self.program.pk},
             format="json",
         )
-        self.assertEqual(draft.status_code, 400)
-        self.assertEqual(existing.status_code, 400)
+        # A retired program is invisible on both paths, even to a registered user.
+        self.assertEqual(draft.status_code, 404)
+        self.assertEqual(existing.status_code, 404)
         self.assertFalse(PartnerProgramProject.objects.exists())
         self.assertEqual(Project.objects.count(), 1)
 

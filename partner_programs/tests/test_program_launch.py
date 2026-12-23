@@ -281,46 +281,31 @@ class ProgramLaunchTests(TestCase):
 
 
 @override_settings(NEXTGEN_SURFACE_ENABLED=False, PROGRAM_SOLUTIONS_ENABLED=True)
-class SolutionLaunchIntegrationTests(TestCase):
-    def test_case_template_updates_launch_without_using_legacy_form(self):
+class ProjectOnlyLaunchTests(TestCase):
+    def test_retired_flag_cannot_switch_new_competitions_to_separate_applications(self):
         manager = create_user(is_active=True)
         manager.user_permissions.add(Permission.objects.get(codename="add_partnerprogram"))
         client = APIClient()
         client.force_authenticate(manager)
-        created = client.post(
-            "/programs/drafts/",
-            {"name": "Проверка заявок", "format": "case_championship", "idempotency_key": str(uuid4())},
-            format="json",
-        )
-        self.assertEqual(created.status_code, 201)
-        self.assertEqual(created.data["solution_storage_mode"], "solution")
-        prefix = f"/programs/{created.data['id']}"
-        self.assertEqual(client.get(prefix + "/").data["solution_storage_mode"], "solution")
-        launch = prefix + "/management/launch/"
-        legacy = prefix + "/management/project-form/"
-        new = prefix + "/management/solution-form/"
-        self.assertIn("cases", {row["code"] for row in client.get(launch).data["blockers"]})
-        self.assertEqual(client.get(legacy).status_code, 409)
-        self.assertEqual(client.get(new).status_code, 200)
-        fields = [
-            {
-                "id": None, "purpose": "case", "type": "select", "label": "Кейс",
-                "help_text": "", "position": 0, "required": True, "options": ["Город"],
-                "validation": {
-                    "min_length": None, "max_length": None, "minimum": None,
-                    "maximum": None, "allowed_extensions": [], "max_file_size_bytes": None,
-                },
-            }
-        ]
-        saved = client.put(new, {
-            "expected_revision": client.get(new).data["form"]["revision"],
-            "template": "case_championship", "fields": fields,
-        }, format="json")
-        self.assertEqual(saved.status_code, 200, saved.data)
-        self.assertNotIn("cases", {row["code"] for row in client.get(launch).data["blockers"]})
-        preview = client.get(prefix + "/management/preview/")
-        self.assertEqual(preview.data["preview_widget"]["storage_mode"], "solution")
-        self.assertIsNone(preview.data["preview_widget"]["participant"]["application"])
-        outsider = APIClient()
-        self.assertEqual(outsider.get(prefix + "/").status_code, 404)
-        self.assertNotEqual(outsider.get(new).status_code, 200)
+        for template in ("case_championship", "hackathon"):
+            with self.subTest(template=template):
+                payload = {"name": "Проверка проектов", "format": template,
+                           "idempotency_key": str(uuid4())}
+                response = client.post("/programs/drafts/", payload, format="json")
+                self.assertEqual(response.status_code, 201, response.data)
+                program = PartnerProgram.objects.get(pk=response.data["id"])
+                self.assertEqual(response.data["solution_storage_mode"], "legacy_project")
+                self.assertFalse(program.solution_creation_enabled)
+                self.assertIsNone(program.solution_template)
+                self.assertTrue(program.fields.exists())
+                prefix = f"/programs/{program.pk}"
+                self.assertEqual(client.get(prefix + "/management/project-form/").status_code, 200)
+                self.assertEqual(client.get(prefix + "/management/solution-form/").status_code, 404)
+                self.assertEqual(client.get(prefix + "/solutions/").status_code, 404)
+                self.assertEqual(client.post(prefix + "/solutions/", {}, format="json").status_code, 404)
+                preview = client.get(prefix + "/management/preview/")
+                self.assertEqual(preview.data["preview_widget"]["storage_mode"], "legacy_project")
+                self.assertIsNone(preview.data["preview_widget"]["participant"]["participant_project"])
+                self.assertEqual(APIClient().get(prefix + "/").status_code, 404)
+                repeated = client.post("/programs/drafts/", payload, format="json")
+                self.assertEqual(repeated.data["id"], program.pk)

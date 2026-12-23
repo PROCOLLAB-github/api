@@ -13,7 +13,6 @@ from projects.models import Project
 from users.models import Expert
 
 from .models import Criteria, ProjectExpertAssignment, ProjectScore
-from . import solution_admin  # noqa: F401
 
 
 # Register your models here.

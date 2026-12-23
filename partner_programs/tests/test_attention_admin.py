@@ -65,8 +65,8 @@ class ProgramAttentionAdminTests(ProjectAnalyticsAttentionFixture, TestCase):
         result = self.client.get(self.path, {"export": "cases"})
         sheet = load_workbook(io.BytesIO(result.content)).active
         self.assertEqual(list(sheet.values), [("Кейс", "Проекты", "Участники"), ("Первый", 0, 0)])
-        self.program.solution_storage_mode = "solution"
-        self.program.save(update_fields=["solution_storage_mode"])
+        # Simulate a row persisted by an earlier release.
+        type(self.program).objects.filter(pk=self.program.pk).update(solution_storage_mode="solution")
         self.assertEqual(self.client.get(self.path, {"export": "cases"}).status_code, 404)
 
     def test_admin_can_export_selected_or_all_with_search_and_exclusions(self):

@@ -8,6 +8,8 @@ from procollab.celery import app
 
 @app.task(autoretry_for=(Exception,), retry_backoff=True, max_retries=3)
 def send_expert_invitation(invitation_id, token):
+    from partner_programs.models import PartnerProgram
+    from partner_programs.permissions import active_programs
     from project_rates.models import ExpertInvitation
     from project_rates.workspace import digest
 
@@ -16,6 +18,7 @@ def send_expert_invitation(invitation_id, token):
         token_digest=digest(token),
         status="pending",
         expires_at__gt=timezone.now(),
+        partner_program_id__in=active_programs(PartnerProgram.objects.all()).values("pk"),
     )
     invitation = rows.select_related("partner_program").first()
     if not invitation:

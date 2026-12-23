@@ -29,17 +29,12 @@ def has_active_exclusivity(program):
     )
 
 
-def conflicting_team_users(program, *, project_id, user_ids, solution_id=None):
+def conflicting_team_users(program, *, project_id, user_ids):
     if not has_active_exclusivity(program):
         return set()
     other_projects = Project.objects.filter(
         program_links__partner_program=program
     ).exclude(pk=project_id)
-    from partner_programs.solution_models import ProgramSolution, ProgramSolutionMember
-
-    other_solutions = ProgramSolution.objects.filter(program=program).exclude(
-        pk=solution_id
-    )
     return (
         set(
             other_projects.filter(leader_id__in=user_ids).values_list(
@@ -51,21 +46,11 @@ def conflicting_team_users(program, *, project_id, user_ids, solution_id=None):
                 project__in=other_projects, user_id__in=user_ids
             ).values_list("user_id", flat=True)
         )
-        | set(
-            other_solutions.filter(captain_id__in=user_ids).values_list(
-                "captain_id", flat=True
-            )
-        )
-        | set(
-            ProgramSolutionMember.objects.filter(
-                solution__in=other_solutions, user_id__in=user_ids
-            ).values_list("user_id", flat=True)
-        )
     )
 
 
 def validate_program_users(
-    program, *, project_id, user_ids, lock=False, solution_id=None
+    program, *, project_id, user_ids, lock=False
 ):
     memberships = PartnerProgramUserProfile.objects.filter(
         partner_program=program, user_id__in=user_ids
@@ -79,7 +64,7 @@ def validate_program_users(
             "Каждый участник команды должен быть зарегистрирован в программе.",
         )
     if conflicting_team_users(
-        program, project_id=project_id, user_ids=user_ids, solution_id=solution_id
+        program, project_id=project_id, user_ids=user_ids
     ):
         raise TeamError(
             "already_in_program_team",
@@ -89,7 +74,7 @@ def validate_program_users(
 
 def legacy_project_admission_programs(project_id):
     return PartnerProgram.objects.filter(
-        Q(solution_storage_mode="solution") | Q(is_competitive=True),
+        is_competitive=True,
         program_projects__project_id=project_id,
     ).order_by("pk")
 
@@ -118,8 +103,6 @@ def validate_legacy_project_admission(project, user_ids, *, lock=True):
 
 
 def actionable_users(project, users):
-    from partner_programs.solution_models import ProgramSolution, ProgramSolutionMember
-
     programs = list(legacy_project_admission_programs(project.pk))
     if not programs:
         return users
@@ -129,15 +112,11 @@ def actionable_users(project, users):
             pk__in=project.collaborator_set.values("user_id")
         )
         if has_active_exclusivity(program):
-            solutions = ProgramSolution.objects.filter(program=program)
-            members = ProgramSolutionMember.objects.filter(solution__in=solutions)
             other_projects = Project.objects.filter(
                 program_links__partner_program=program
             ).exclude(pk=project.pk)
             users = users.exclude(
-                Q(pk__in=solutions.values("captain_id"))
-                | Q(pk__in=members.values("user_id"))
-                | Q(pk__in=other_projects.values("leader_id"))
+                Q(pk__in=other_projects.values("leader_id"))
                 | Q(pk__in=Collaborator.objects.filter(
                     project__in=other_projects
                 ).values("user_id"))

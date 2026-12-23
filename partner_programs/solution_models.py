@@ -1,16 +1,33 @@
-"""Решение владеет составом, приглашениями и ответами без Project или Team."""
+"""Schema mappings retained until the archived data is separately reconciled."""
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import models
 
 
-class ActiveSolutionManager(models.Manager):
+class ArchiveQuerySet(models.QuerySet):
+    def _readonly(self, *args, **kwargs):
+        raise ValidationError("Записи архива нельзя изменять.")
+
+    update = delete = bulk_create = bulk_update = _readonly
+
+
+class ArchiveRecord(models.Model):
+    objects = ArchiveQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        raise ValidationError("Записи архива нельзя изменять.")
+
+
+class ActiveSolutionManager(models.Manager.from_queryset(ArchiveQuerySet)):
     def get_queryset(self):
         return super().get_queryset().filter(archived_at__isnull=True)
 
 
-class ProgramSolution(models.Model):
+class ProgramSolution(ArchiveRecord):
     program = models.ForeignKey(
         "partner_programs.PartnerProgram",
         on_delete=models.CASCADE,
@@ -50,57 +67,7 @@ class ProgramSolution(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     objects = ActiveSolutionManager()
-    all_objects = models.Manager()
-
-    @transaction.atomic
-    def save(self, *args, **kwargs):
-        previous = lock_saved_solution(self.pk) if self.pk else None
-        # Дату устанавливает publisher. Обычный save, в том числе устаревшего
-        # экземпляра, не публикует работу и не отзывает состоявшуюся публикацию.
-        self.published_at = previous.published_at if previous else None
-        for field in (
-            "archived_at",
-            "archived_by_id",
-            "archive_reason",
-            "archive_snapshot",
-        ):
-            setattr(self, field, getattr(previous, field) if previous else None)
-        if previous:
-            if previous.archived_at is not None:
-                raise ValidationError(
-                    "Решение снято с участия.", code="solution_archived"
-                )
-            if previous.program_id != self.program_id:
-                raise ValidationError(
-                    "Решение нельзя переназначить другой программе.",
-                    code="invalid_program_context",
-                )
-            selected = kwargs.get("update_fields")
-            frozen_fields = (
-                "program",
-                "captain",
-                "name",
-                "status",
-                "submitted_at",
-                "submission_snapshot",
-            )
-            if (
-                previous.status == "submitted" or previous.archived_at is not None
-            ) and any(
-                (selected is None or field in selected or field + "_id" in selected)
-                and getattr(
-                    previous, field + "_id" if field in ("program", "captain") else field
-                )
-                != getattr(
-                    self, field + "_id" if field in ("program", "captain") else field
-                )
-                for field in frozen_fields
-            ):
-                raise ValidationError(
-                    "Сданное решение нельзя изменять или возвращать в черновик.",
-                    code="team_frozen",
-                )
-        return super().save(*args, **kwargs)
+    all_objects = ArchiveQuerySet.as_manager()
 
     class Meta:
         base_manager_name = "all_objects"
@@ -158,15 +125,7 @@ class ProgramSolution(models.Model):
         ]
 
 
-class RegistrationRemovalQuerySet(models.QuerySet):
-    def update(self, **kwargs):
-        raise ValidationError("Аудит удаления регистраций нельзя переписывать.")
-
-    def delete(self):
-        raise ValidationError("Аудит удаления регистраций нельзя удалять.")
-
-
-class SolutionRegistrationRemoval(models.Model):
+class SolutionRegistrationRemoval(ArchiveRecord):
     """Audit exists even when removed registrations had no solution."""
 
     program = models.ForeignKey(
@@ -181,15 +140,6 @@ class SolutionRegistrationRemoval(models.Model):
     registrations = models.JSONField()
     deleted_count = models.PositiveIntegerField()
     created_at = models.DateTimeField(auto_now_add=True)
-    objects = RegistrationRemovalQuerySet.as_manager()
-
-    def save(self, *args, **kwargs):
-        if self.pk is not None:
-            raise ValidationError("Аудит удаления регистраций нельзя переписывать.")
-        return super().save(*args, **kwargs)
-
-    def delete(self, *args, **kwargs):
-        raise ValidationError("Аудит удаления регистраций нельзя удалять.")
 
     class Meta:
         ordering = ["-created_at", "-pk"]
@@ -203,7 +153,7 @@ class SolutionRegistrationRemoval(models.Model):
         ]
 
 
-class SolutionAdministrativeChange(models.Model):
+class SolutionAdministrativeChange(ArchiveRecord):
     """Privileged changes retain the original submission and every later revision."""
 
     solution = models.ForeignKey(
@@ -245,14 +195,6 @@ class SolutionAdministrativeChange(models.Model):
     before_snapshot = models.JSONField(null=True)
     after_snapshot = models.JSONField(null=True)
     created_at = models.DateTimeField(auto_now_add=True)
-
-    def save(self, *args, **kwargs):
-        if self.pk is not None:
-            raise ValidationError("Историю изменений нельзя переписывать.")
-        return super().save(*args, **kwargs)
-
-    def delete(self, *args, **kwargs):
-        raise ValidationError("Историю изменений нельзя удалять.")
 
     class Meta:
         verbose_name = "Административное изменение решения"
@@ -338,40 +280,7 @@ class SolutionAdministrativeChange(models.Model):
         ]
 
 
-class SolutionOwnedRecord(models.Model):
-    """Обычные model/admin записи используют ту же сериализацию, что и API."""
-
-    class Meta:
-        abstract = True
-
-    @transaction.atomic
-    def save(self, *args, **kwargs):
-        previous = type(self).objects.filter(pk=self.pk).first() if self.pk else None
-        if previous and previous.solution_id != self.solution_id:
-            raise ValidationError(
-                "Запись нельзя переносить в другую заявку.",
-                code="invalid_program_context",
-            )
-        solution = lock_saved_solution(self.solution_id) if self.solution_id else None
-        if solution and solution.archived_at is not None:
-            raise ValidationError("Решение снято с участия.", code="solution_archived")
-        # Другой writer мог обработать запись, пока мы ожидали блокировку программы.
-        previous = type(self).objects.filter(pk=self.pk).first() if self.pk else None
-        if (
-            solution
-            and (solution.status == "submitted" or solution.archived_at is not None)
-            and not self.allowed_after_submission(previous, kwargs.get("update_fields"))
-        ):
-            raise ValidationError(
-                "Данные и состав сданного решения зафиксированы.", code="team_frozen"
-            )
-        return super().save(*args, **kwargs)
-
-    def allowed_after_submission(self, previous, selected):
-        return False
-
-
-class ProgramSolutionMember(SolutionOwnedRecord):
+class ProgramSolutionMember(ArchiveRecord):
     solution = models.ForeignKey(
         ProgramSolution, on_delete=models.CASCADE, related_name="members"
     )
@@ -389,7 +298,7 @@ class ProgramSolutionMember(SolutionOwnedRecord):
         ]
 
 
-class SolutionInvitation(SolutionOwnedRecord):
+class SolutionInvitation(ArchiveRecord):
     solution = models.ForeignKey(
         ProgramSolution, on_delete=models.CASCADE, related_name="invitations"
     )
@@ -410,28 +319,6 @@ class SolutionInvitation(SolutionOwnedRecord):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
-    def allowed_after_submission(self, previous, selected):
-        # Pending может быть отклонен; принятие, создание и изменение роли закрыты.
-        return (
-            previous is not None
-            and previous.status == "pending"
-            and self.status == "declined"
-            and all(
-                (
-                    selected is not None
-                    and field not in selected
-                    and field.removesuffix("_id") not in selected
-                )
-                or getattr(previous, field) == getattr(self, field)
-                for field in (
-                    "recipient_id",
-                    "role",
-                    "specialization",
-                    "motivational_letter",
-                )
-            )
-        )
-
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -449,7 +336,7 @@ class SolutionInvitation(SolutionOwnedRecord):
         ]
 
 
-class ProgramSolutionAnswer(SolutionOwnedRecord):
+class ProgramSolutionAnswer(ArchiveRecord):
     solution = models.ForeignKey(
         ProgramSolution, on_delete=models.CASCADE, related_name="answers"
     )
@@ -466,18 +353,3 @@ class ProgramSolutionAnswer(SolutionOwnedRecord):
                 fields=["solution", "field"], name="unique_solution_answer"
             )
         ]
-
-
-def lock_saved_solution(solution_id):
-    """Вызывается только внутри atomic: программа -> решение, как у команд API."""
-    reference = (
-        ProgramSolution.all_objects.filter(pk=solution_id)
-        .values_list("program_id", flat=True)
-        .first()
-    )
-    if reference is None:
-        return None
-    from partner_programs.models import PartnerProgram
-
-    PartnerProgram.objects.select_for_update().get(pk=reference)
-    return ProgramSolution.all_objects.select_for_update().filter(pk=solution_id).first()

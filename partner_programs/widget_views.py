@@ -8,10 +8,7 @@ from rest_framework.views import APIView
 from partner_programs.launch_visibility import apply_launch_cache_control, enforce_launch_visibility
 from partner_programs.models import PartnerProgram
 from partner_programs.permissions import active_programs
-from partner_programs.serializers.role_analytics import (
-    ProgramRoleWidgetSerializer,
-    SolutionProgramRoleWidgetSerializer,
-)
+from partner_programs.serializers.role_analytics import ProgramRoleWidgetSerializer
 from partner_programs.services.role_analytics import build_program_role_widget
 
 
@@ -31,10 +28,6 @@ class ProgramRoleWidgetAPIView(APIView):
         data = build_program_role_widget(
             program, request.user, participant_view=request.query_params.get("role") == "participant"
         )
-        serializer = (
-            SolutionProgramRoleWidgetSerializer if program.solution_storage_mode == "solution"
-            else ProgramRoleWidgetSerializer
-        )
-        response = Response(serializer(data).data)
+        response = Response(ProgramRoleWidgetSerializer(data).data)
         response["Cache-Control"] = "private, no-store"
         return response

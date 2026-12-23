@@ -17,6 +17,7 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 
 from partner_programs.models import PartnerProgram, PartnerProgramProject
+from partner_programs.permissions import active_programs
 from partner_programs.services.case_fields import get_program_case_field
 from partner_programs.services.evaluation_access import managed_program, person_name
 from partner_programs.services.project_assignment_analytics import (
@@ -76,10 +77,6 @@ def assignment_snapshot(program, *, exclude_drafts=False):
 
 def revision(program):
     """Includes team, membership, submission and score changes invalidating a plan."""
-    if program.solution_storage_mode == "solution":
-        from project_rates.solution_assignments import revision as solution_revision
-
-        return solution_revision(program)
     data = [
         program.pk,
         program.required_evaluators,
@@ -229,18 +226,9 @@ def unavailable_projects(links):
 
 def expert_roster(program, assignments=None):
     if assignments is None:
-        if program.solution_storage_mode == "solution":
-            from project_rates.solution_allocation import assignment_snapshot as solution_snapshot
-
-            assignments = solution_snapshot(program)
-        else:
-            assignments = assignment_snapshot(program, exclude_drafts=True)
-    if program.solution_storage_mode == "solution":
-        counts = Counter(a["expert_id"] for a in assignments)
-        completed = Counter(a["expert_id"] for a in assignments if a["is_completed"])
-    else:
-        counts = Counter(a.expert_id for a in assignments)
-        completed = Counter(a.expert_id for a in assignments if a.is_completed)
+        assignments = assignment_snapshot(program, exclude_drafts=True)
+    counts = Counter(a.expert_id for a in assignments)
+    completed = Counter(a.expert_id for a in assignments if a.is_completed)
     invitations = list(
         program.expert_invitations.exclude(status="accepted").order_by("pk")
     )
@@ -304,24 +292,6 @@ def expert_roster(program, assignments=None):
 
 
 def workspace_data(program):
-    if program.solution_storage_mode == "solution":
-        from project_rates import solution_allocation
-
-        assignments = solution_allocation.assignment_snapshot(program)
-        counts = solution_allocation.quota_preview(program, target(program))
-        return {
-            "revision": counts["revision"],
-            "required_evaluators": target(program),
-            "managed_evaluation": program.required_evaluators is not None,
-            "submitted_projects": counts["submitted_solutions"],
-            "unavailable_projects": [],
-            "projects_missing_experts": counts["solutions_missing_experts"],
-            "missing_assignments": counts["missing_assignments"],
-            "ready_projects": counts["ready_after"],
-            "experts": expert_roster(program, assignments),
-            "cases": program_cases(program),
-            "projects": [],
-        }
     assignments = assignment_snapshot(program, exclude_drafts=True)
     rows = expert_roster(program, assignments)
     links = evaluation_links(program)
@@ -495,7 +465,9 @@ def pending_expert_invitations(email):
 def token_invitation(token, *, lock=False, allow_accepted=False):
     if not isinstance(token, str) or not 20 <= len(token) <= 100:
         raise Http404
-    qs = ExpertInvitation.objects
+    qs = ExpertInvitation.objects.filter(
+        partner_program_id__in=active_programs(PartnerProgram.objects.all()).values("pk")
+    )
     if lock:
         qs = qs.select_for_update(of=("self",))
     invitation = get_object_or_404(
@@ -715,10 +687,7 @@ def bulk_experts(program_id, user, data):
 
 
 def my_programs(user):
-    from partner_programs.permissions import active_programs
-    from project_rates.solution_allocation import assignment_snapshot as solution_assignments
-
-    memberships = active_programs(evaluation_programs(user))
+    memberships = evaluation_programs(user)
     programs = list(memberships.order_by("name", "pk"))
     assignments = annotated_assignment_queryset().filter(
         expert__user=user, partner_program_id__in=[p.pk for p in programs]
@@ -730,25 +699,17 @@ def my_programs(user):
         .values("partner_program_id")
         .annotate(assigned=Count("pk"), completed=Count("pk", filter=Q(pk__in=completed)))
     }
-    expert_id = Expert.objects.filter(user=user).values_list("pk", flat=True).first()
     rows = []
     for program in programs:
-        if program.solution_storage_mode == "solution":
-            solution_rows = [
-                row for row in solution_assignments(program, include_historical=False)
-                if row["expert_id"] == expert_id
-            ]
-            assigned = len(solution_rows)
-            done = sum(row["is_completed"] for row in solution_rows)
-        else:
-            assigned, done = counts.get(program.pk, (0, 0))
+        assigned, done = counts.get(program.pk, (0, 0))
         rows.append(
             {
                 **program_card(program),
                 "status": "joined",
                 "storage_mode": program.solution_storage_mode,
-                "can_export_rates": program.solution_storage_mode == "legacy_project"
-                and (user.is_staff or user.is_superuser or program.is_manager(user)),
+                "can_export_rates": (
+                    user.is_staff or user.is_superuser or program.is_manager(user)
+                ),
                 "assigned": assigned,
                 "completed": done,
                 "remaining": assigned - done,

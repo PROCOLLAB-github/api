@@ -27,12 +27,6 @@ def export_results(data):
     )
 
 
-def export_solution_results(data):
-    return _export_results(
-        data, label="Решение", group_key="solutions", id_key="solution_id"
-    )
-
-
 def _export_results(data, *, label, group_key, id_key):
     workbook = Workbook()
     workbook.calculation = CalcProperties(fullCalcOnLoad=True)
@@ -52,7 +46,7 @@ def _export_results(data, *, label, group_key, id_key):
             *[c["name"] + " (среднее)" for c in numeric],
             "Итог",
             "Статус",
-            "ID решения" if id_key == "solution_id" else "ID проекта",
+            "ID проекта",
         ]
     )
     experts.append(
@@ -65,7 +59,7 @@ def _export_results(data, *, label, group_key, id_key):
             *[c["name"] for c in numeric],
             "Сумма",
             *[c["name"] for c in other],
-            "ID решения" if id_key == "solution_id" else "ID проекта",
+            "ID проекта",
             "ID эксперта",
         ]
     )
