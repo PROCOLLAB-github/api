@@ -9,7 +9,14 @@ class ArchiveQuerySet(models.QuerySet):
     def _readonly(self, *args, **kwargs):
         raise ValidationError("Записи архива нельзя изменять.")
 
-    update = delete = bulk_create = bulk_update = _readonly
+    delete = bulk_create = bulk_update = _readonly
+
+    def update(self, **kwargs):
+        # Django's deletion collector schedules SET_NULL even for unrelated users.
+        # Never execute an UPDATE against archive records.
+        if kwargs == {"archived_by": None} and not self.exists():
+            return 0
+        self._readonly()
 
 
 class ArchiveRecord(models.Model):

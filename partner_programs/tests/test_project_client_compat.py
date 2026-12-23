@@ -130,6 +130,26 @@ class ProjectClientCompatibilityTests(TestCase):
             "solution",
         )
 
+    def test_user_deletion_skips_empty_set_null_but_cannot_clear_archive_actor(self):
+        actor = create_user(is_active=True)
+        archived = ProgramSolution(
+            program=self.program,
+            captain=self.user,
+            archived_by=actor,
+            archived_at=timezone.now(),
+            archive_reason="detached",
+            archive_snapshot={},
+        )
+        models.QuerySet(ProgramSolution).bulk_create([archived])
+        unrelated = create_user(is_active=True)
+        unrelated.delete()
+        self.assertIsNone(unrelated.pk)
+        actor_id = actor.pk
+        with self.assertRaises(ValidationError), transaction.atomic():
+            actor.delete()
+        archived.refresh_from_db()
+        self.assertEqual(archived.archived_by_id, actor_id)
+
     def test_records_from_prior_release_are_not_writable_or_cascade_deleted(self):
         archived = ProgramSolution(
             program=self.program,
