@@ -74,6 +74,7 @@ class ProgramDraftVisibility(BasePermission):
             raise NotFound()
         if request.method not in SAFE_METHODS and not (
             "/management/" in request.path or "/news/" in request.path
+            or getattr(view, "read_only_report", False)
         ):
             # Previewing a draft never enrolls, views, likes or creates a solution.
             raise NotFound()

@@ -593,6 +593,7 @@ class PartnerProgramProject(models.Model):
         verbose_name="Исходный проект",
     )
     submitted_form = models.JSONField(null=True, blank=True, editable=False)
+    original_case_name = models.TextField(null=True, blank=True, editable=False)
     datetime_created = models.DateTimeField(auto_now_add=True)
     datetime_updated = models.DateTimeField(auto_now=True)
     submitted = models.BooleanField(default=False, verbose_name="Проект сдан")
@@ -659,17 +660,22 @@ class PartnerProgramProject(models.Model):
         self.project = context.project
         self.partner_program = context.programs[self.partner_program_id]
         self.clean()
+        previous = next((link for link in context.links if link.pk == self.pk), None)
+        self.original_case_name = previous.original_case_name if previous else None
         fields = kwargs.get("update_fields")
         if (
             self.submitted
-            and self.submitted_form is None
+            and (previous is None or not previous.submitted)
             and (fields is None or "submitted" in fields)
         ):
-            from partner_programs.services.project_fields import form_snapshot
+            from partner_programs.services.project_fields import freeze_project_submission
 
-            self.submitted_form = form_snapshot(self)
+            freeze_project_submission(self)
             if fields is not None:
-                kwargs["update_fields"] = {*fields, "submitted_form"}
+                kwargs["update_fields"] = {*fields, "submitted_form", "original_case_name"}
+        elif previous and previous.submitted:
+            # A stale model save must not overwrite the historical form.
+            self.submitted_form = previous.submitted_form
         return super().save(*args, **kwargs)
 
     @transaction.atomic

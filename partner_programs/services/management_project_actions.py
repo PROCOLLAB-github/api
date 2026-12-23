@@ -20,6 +20,7 @@ from partner_programs.models import (
     PartnerProgramUserProfile,
 )
 from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
+from partner_programs.project_form import visible_project_fields
 from partner_programs.serializers.fields import PartnerProgramFieldValueUpdateSerializer
 from partner_programs.services.case_fields import (
     get_program_case_field,
@@ -330,20 +331,24 @@ def apply_action(program_id, actor, data):
         ).delete()
     else:
         # Только этот endpoint разрешает сдачу после срока, после повторной валидации.
-        from partner_programs.services.project_fields import form_snapshot
+        from partner_programs.services.project_fields import freeze_project_submission
 
-        links = list(
-            PartnerProgramProject.objects.filter(
-                partner_program=program, pk__in=data["ids"], submitted=False
-            ).select_related("project", "partner_program")
-        )
+        links = [link for link in links if not link.submitted]
+        definitions = list(visible_project_fields(program))
         for link in links:
+            link.partner_program = program
             link.submitted = True
             link.datetime_submitted = link.datetime_updated = now
-            link.submitted_form = form_snapshot(link)
+            freeze_project_submission(link, definitions=definitions)
         PartnerProgramProject.objects.bulk_update(
             links,
-            ["submitted", "datetime_submitted", "datetime_updated", "submitted_form"],
+            [
+                "submitted",
+                "datetime_submitted",
+                "datetime_updated",
+                "submitted_form",
+                "original_case_name",
+            ],
         )
         Project.objects.filter(pk__in=[link.project_id for link in links]).update(
             draft=False, datetime_updated=now

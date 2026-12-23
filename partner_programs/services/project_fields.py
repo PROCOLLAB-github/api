@@ -18,6 +18,7 @@ from partner_programs.serializers import (
     PartnerProgramFieldValueUpdateSerializer,
 )
 from partner_programs.services.case_fields import validate_case_before_submission
+from partner_programs.services.report_cases import project_snapshot_case
 from projects.models import Project
 from projects.permissions import has_project_read_involvement
 
@@ -84,10 +85,13 @@ def program_link_fields(link_id, user, *, link=None):
     }
 
 
-def form_snapshot(link):
-    definitions = list(visible_project_fields(link.partner_program))
+def form_snapshot(link, *, definitions=None):
+    if definitions is None:
+        definitions = list(visible_project_fields(link.partner_program))
     values = (
-        dict(link.field_values.values_list("field_id", "value_text")) if link.pk else {}
+        {value.field_id: value.value_text for value in link.field_values.all()}
+        if link.pk
+        else {}
     )
     return {
         "sections": project_sections(link.partner_program),
@@ -98,6 +102,12 @@ def form_snapshot(link):
             )
         ],
     }
+
+
+def freeze_project_submission(link, *, definitions=None):
+    """Capture the form and its case together on the first successful submission."""
+    link.submitted_form = form_snapshot(link, definitions=definitions)
+    link.original_case_name = project_snapshot_case(link.submitted_form)
 
 
 @transaction.atomic

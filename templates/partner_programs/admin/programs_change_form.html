@@ -2,6 +2,7 @@
 {% load i18n %}
 
 {% block object-tools-items %}
+    {% if reports_link %}<li><a href="{{ reports_link }}">Отчеты</a></li>{% endif %}
     {% if original and has_change_permission %}
         <li><a href="{% url 'admin:partner_programs_partnerprogram_registration' original.pk %}">Регистрация</a></li>
         <li><a href="{% url 'admin:partner_programs_partnerprogram_certificate_fonts' original.pk %}">Шрифты сертификата</a></li>

@@ -15,6 +15,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 SECRET_KEY = config("DJANGO_SECRET_KEY", default="django-default-secret-key", cast=str)
 
 DEBUG = config("DEBUG", default=False, cast=bool)
+REPORT_ASSISTANT_ENABLED = config("REPORT_ASSISTANT_ENABLED", default=False, cast=bool)
+REPORT_AI_API_KEY = config("REPORT_AI_API_KEY", default="")
+REPORT_AI_FOLDER_ID = config("REPORT_AI_FOLDER_ID", default="")
+REPORT_AI_MONTHLY_RUB = config("REPORT_AI_MONTHLY_RUB", default="")
+REPORT_AI_INPUT_MICRORUB = config("REPORT_AI_INPUT_MICRORUB", default=100, cast=int)
+REPORT_AI_OUTPUT_MICRORUB = config("REPORT_AI_OUTPUT_MICRORUB", default=200, cast=int)
 EXPERT_WORKSPACE_FRONTEND_URL = config(
     "EXPERT_WORKSPACE_FRONTEND_URL", default="https://app.procollab.ru"
 )
@@ -83,6 +89,7 @@ INSTALLED_APPS = [
     "files.apps.FilesConfig",
     "events.apps.EventsConfig",
     "partner_programs.apps.PartnerProgramsConfig",
+    "report_assistant",
     "courses.apps.CoursesConfig",
     "mailing.apps.MailingConfig",
     "feed.apps.FeedConfig",
