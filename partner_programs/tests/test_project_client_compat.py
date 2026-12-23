@@ -33,7 +33,7 @@ from partner_programs.tests.helpers import (
 class ProjectClientCompatibilityTests(TestCase):
     def setUp(self):
         self.program = create_partner_program()
-        self.user = create_user()
+        self.user = create_user(is_active=True)
         self.client = APIClient()
         self.client.force_authenticate(self.user)
         self.url = f"/programs/{self.program.pk}/solution-context/"
@@ -57,7 +57,7 @@ class ProjectClientCompatibilityTests(TestCase):
                 name=project.name,
             ),
         )
-        self.client.force_authenticate(create_user())
+        self.client.force_authenticate(create_user(is_active=True))
         other = self.client.get(self.url)
         self.assertIsNone(other.data["current_application"])
         self.assertFalse(other.data["is_registered"])
@@ -108,7 +108,7 @@ class ProjectClientCompatibilityTests(TestCase):
         self.program.draft = True
         self.program.save(update_fields=["draft"])
         self.assertEqual(self.client.get(self.url).status_code, 200)
-        self.client.force_authenticate(create_user())
+        self.client.force_authenticate(create_user(is_active=True))
         self.assertEqual(self.client.get(self.url).status_code, 404)
         self.client.force_authenticate(self.user)
         PartnerProgram.objects.filter(pk=self.program.pk).update(
