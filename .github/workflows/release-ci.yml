@@ -1,16 +1,43 @@
-name: Inspect API health probes 942
+name: Deliver verified API image 942 after checking the health probe
 on:
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
+concurrency:
+  group: project-only-api-942
+  cancel-in-progress: false
 jobs:
-  inspect:
+  deploy:
     if: github.ref == 'refs/heads/ops/project-only-release-942' && github.run_attempt == 1
-    name: Compare both health probes without switching services
+    name: Deploy verified image to web and celerys
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 18
     steps:
-      - name: Check image identity and health checks
+      - name: Confirm master, both test suites, digest source run and earlier rollback
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=644f5865ffce93052492887d48dc993fb9b0b09d
+          api="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$api/branches/master" --jq .commit.sha)" = "$sha"
+          for run in 51360293545 51360293434; do
+            data=$(gh api "$api/actions/runs/$run")
+            jq -e --arg rev "$sha" '.head_sha==$rev and .head_branch=="master" and .status=="completed" and .conclusion=="success"' <<< "$data" >/dev/null
+          done
+          prior=$(gh api "$api/actions/runs/51360991043")
+          jq -e '.head_sha=="7c6438ca03c6b53c4dcf1c823291c27f5c5bdbac" and .head_branch=="ops/project-only-release-942" and .run_attempt==1 and .status=="completed" and .conclusion=="failure"' <<< "$prior" >/dev/null
+          for job in 158680923097 158681024620 158681024714 158707639179 158708920328 158715431457; do
+            run=51360991043
+            expected=success
+            if [[ "$job" == 158708920328 ]]; then expected=failure; fi
+            if [[ "$job" == 158715431457 ]]; then run=51370966778; fi
+            data=$(gh api "$api/actions/jobs/$job")
+            jq -e --arg run "$run" --arg result "$expected" '(.run_id | tostring)==$run and .status=="completed" and .conclusion==$result' <<< "$data" >/dev/null
+          done
+          echo "Confirmed CI, build and probe on restored version"
+      - name: Deliver only the image with the tested configuration digest
         uses: garygrossgarten/github-action-ssh@3d6a341d282a92d2253ba26640fcc44f1a38ce92
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -25,39 +52,119 @@ jobs:
             else
               sha=$(sudo -n -u app git --no-optional-locks -C "$repo" rev-parse HEAD)
             fi
-            case "$sha" in
-              298ac935bc9911573c4991de0fca83b3d8e0735f) export IMAGE_TAG=prod-program-management-298ac93;;
-              644f5865ffce93052492887d48dc993fb9b0b09d) export IMAGE_TAG=prod-project-only-644f5865ffce;;
-              *) exit 2;;
-            esac
-            echo "CURRENT_SHA=$sha"
-            cd "$repo"
-            compose() { docker compose -f docker-compose.prod-ci.yml -p prod "$@"; }
+            test "$sha" = 298ac935bc9911573c4991de0fca83b3d8e0735f
+            echo "AUDIT_COMMIT=$sha"
+            df -Pm /var/lib/docker | awk 'NR==2 {print "AUDIT_FREE_MB="$4}'
             for unit in web celerys redis; do
-              cid=$(compose ps -q "$unit")
+              cid=$(docker ps -q --no-trunc --filter label=com.docker.compose.project=prod --filter "label=com.docker.compose.service=$unit")
               [[ "$cid" =~ ^[0-9a-f]{64}$ ]]
-              info=$(docker inspect -f '{{.State.Running}} {{.RestartCount}} {{.Image}}' "$cid")
-              echo "CONTAINER=$unit $info"
-              if [[ "$unit" != redis ]]; then
-                actual=$(docker inspect -f '{{.Config.Image}}' "$cid")
-                test "$actual" = "ghcr.io/procollab-github/api:$IMAGE_TAG"
-                test "$(docker inspect -f '{{.Image}}' "$cid")" = "$(docker image inspect -f '{{.Id}}' "$actual")"
+              if [ "$unit" = redis ]; then
+                docker exec "$cid" redis-cli --raw LLEN celery | awk '/^[0-9]+$/ {print "AUDIT_BROKER_READY="$1}'
+                docker exec "$cid" redis-cli --raw HLEN unacked | awk '/^[0-9]+$/ {print "AUDIT_BROKER_UNACKED="$1}'
+                continue
               fi
+              test "$(docker inspect -f '{{.Config.Image}}' "$cid")" = ghcr.io/procollab-github/api:prod-program-management-298ac93
+              if [ "$unit" = web ]; then web="$cid"; fi
+              docker exec "$cid" python -B -c 'import os,sys; sys.exit(0 if os.environ.get("PROGRAM_SOLUTIONS_ENABLED","false").strip().lower() in ("false","0","off","no") else 1)' "$unit"
             done
-            id=$(docker image inspect -f '{{.Id}}' ghcr.io/procollab-github/api:prod-project-only-644f5865ffce)
-            echo "CANDIDATE_ID=$id"
-            for path in / /admin/login/ /programs/; do
-              status=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' "https://api.procollab.ru$path" || true)
-              echo "HTTP=$path $status"
+            cd "$repo"
+            if [ "$(id -un)" = app ]; then
+              repo_git() { git -C "$repo" "$@"; }
+            else
+              repo_git() { sudo -n -u app git -C "$repo" "$@"; }
+            fi
+            old_sha=298ac935bc9911573c4991de0fca83b3d8e0735f
+            new_sha=644f5865ffce93052492887d48dc993fb9b0b09d
+            old_tag=prod-program-management-298ac93
+            new_tag=prod-project-only-644f5865ffce
+            test "$(repo_git rev-parse HEAD)" = "$old_sha"
+            repo_git diff --quiet
+            repo_git diff --cached --quiet
+            repo_git fetch origin master
+            test "$(repo_git rev-parse FETCH_HEAD)" = "$new_sha"
+            test "$(repo_git rev-parse "$new_sha~4")" = "$old_sha"
+            test "$(repo_git rev-parse "$new_sha^{tree}")" = 28e0bc1535c7f4dbf269cd0e7e11191ab7445125
+            repo_git diff --quiet "$old_sha" "$new_sha" -- '*/migrations/*' docker-compose.prod-ci.yml Dockerfile
+            test -s .env
+            compose() { docker compose -f docker-compose.prod-ci.yml -p prod "$@"; }
+            export IMAGE_TAG="$new_tag"
+            compose config >/dev/null
+            docker image inspect "ghcr.io/procollab-github/api:$old_tag" >/dev/null
+            echo "VERIFIED_MASTER=$new_sha"
+            new_id=$(docker image inspect -f '{{.Id}}' "ghcr.io/procollab-github/api:$new_tag")
+            old_id=$(docker image inspect -f '{{.Id}}' "ghcr.io/procollab-github/api:$old_tag")
+            test "$new_id" = sha256:f21f55bfe63883d227f1eff47f1090f0bc9e29c1653be88afcd0e364bbb755e7
+            test "$old_id" = sha256:37129c2811ee64ab70e701cda69a3fb99460ae46d845afed6cc99bf0a8dc4997
+            test "$(docker inspect -f '{{.Image}}' "$web")" = "$old_id"
+            test "$(docker inspect -f '{{.Image}}' "$(compose ps -q celerys)")" = "$old_id"
+            # Existing .env and Redis stay in place. No Django migration command or data writes.
+            old_web=$(compose ps -q web)
+            test "$old_web" = "$web"
+            test "$(compose ps -q redis)" = "$cid"
+            for attempt in $(seq 1 12); do
+              ready=$(docker exec "$cid" redis-cli --raw LLEN celery)
+              active=$(docker exec "$cid" redis-cli --raw HLEN unacked)
+              if [ "$ready" = 0 ] && [ "$active" = 0 ]; then break; fi
+              sleep 5
             done
-            worker=$(compose ps -q celerys)
-            set +e
-            docker exec "$worker" celery -A procollab inspect ping --timeout=6 2>/dev/null | grep -q pong
-            echo "PING_PIPE=${PIPESTATUS[*]}"
-            reply=$(docker exec "$worker" celery -A procollab inspect ping --timeout=15 2>&1)
-            echo "PING_CAPTURE_EXIT=$?"
-            if [[ "$reply" == *pong* ]]; then echo "PING_CAPTURE_PONG=yes"; else echo "PING_CAPTURE_PONG=no"; fi
-            if [[ "$reply" == *"Error: No nodes"* ]]; then echo "NO_REPLY=yes"; fi
-            if [[ "$reply" == *"Traceback"* ]]; then echo "PING_EXCEPTION=yes"; fi
-            exit 0
+            test "$ready" = 0 && test "$active" = 0 || exit 1
+            echo "QUEUE_IDLE=true"
+            check_worker() {
+              local response worker
+              worker=$(compose ps -q celerys) || return 1
+              test -n "$worker" || return 1
+              response=$(docker exec "$worker" celery -A procollab inspect ping --timeout=15 2>&1) || return 1
+              [[ "$response" == *pong* ]]
+            }
+            check_worker
+            echo "PREVIOUS_WORKER_OK=true"
+            health() {
+              local s c root_status admin_status programs_status expected_id
+              expected_id="$new_id"
+              if [ "$IMAGE_TAG" = "$old_tag" ]; then expected_id="$old_id"; fi
+              for s in web celerys; do
+                c=$(compose ps -q "$s") || return 1
+                test -n "$c" || return 1
+                test "$(docker inspect -f '{{.State.Running}} {{.Config.Image}}' "$c")" = "true ghcr.io/procollab-github/api:$IMAGE_TAG" || return 1
+                test "$(docker inspect -f '{{.Image}}' "$c")" = "$expected_id" || return 1
+              done
+              root_status=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/) || return 1
+              admin_status=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/admin/login/) || return 1
+              programs_status=$(curl --max-time 8 -s -o /dev/null -w '%{http_code}' https://api.procollab.ru/programs/) || return 1
+              test "$root_status" = 401 && test "$admin_status" = 200 && test "$programs_status" = 200 || return 1
+              echo "HTTP_STATUS=$root_status,$admin_status,$programs_status"
+              check_worker || return 1
+              echo "CELERY_PONG=true"
+            }
+            wait_health() {
+              for i in $(seq 1 15); do
+                if health; then echo "HEALTH_OK=$IMAGE_TAG"; return 0; fi
+                sleep 5
+              done
+              return 1
+            }
+            restore() {
+              trap - ERR
+              echo "RESTORING_PREVIOUS_IMAGE"
+              export IMAGE_TAG="$old_tag"
+              repo_git checkout --detach "$old_sha"
+              compose up -d --no-deps web celerys
+              wait_health
+              exit 1
+            }
+            test "$(docker exec "$cid" redis-cli --raw LLEN celery)" = 0
+            test "$(docker exec "$cid" redis-cli --raw HLEN unacked)" = 0
+            trap restore ERR
+            repo_git checkout --detach "$new_sha"
+            compose up -d --no-deps web celerys
+            wait_health
+            test "$(compose ps -q redis)" = "$cid"
+            sleep 10
+            health
+            test "$(repo_git rev-parse HEAD)" = "$new_sha"
+            test "$(compose ps -q redis)" = "$cid"
+            trap - ERR
+            echo "API_IMAGE_ID=$new_id"
+            echo "CHECKS_OK=web,celerys,redis_unchanged,root_401,admin_200,programs_200,celery_pong"
+            echo "DEPLOYED_API=$new_sha"
             ISOLATED_RELEASE
