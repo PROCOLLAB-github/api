@@ -16,6 +16,7 @@ def check(condition, description):
 
 def verify():
     from django.conf import settings
+    from django.core.management import call_command
     from django.db import transaction
     from django.test import override_settings
     from django.utils import timezone
@@ -167,6 +168,8 @@ def verify():
             sys.stdout.write(f"{mode}: both control dialogs, files and revocation verified\n")
         transaction.set_rollback(True)
     sys.stdout.write("Control changes rolled back\n")
+    # Only aggregate counters from real attempts, after rolling back all fixtures.
+    call_command("report_assistant_stats", no_color=True)
 
 
 if __name__ == "__main__":

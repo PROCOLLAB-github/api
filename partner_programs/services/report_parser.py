@@ -36,36 +36,39 @@ PROMPT = """
 participants (число участников, включая зарегистрировавшихся участников), registrations
 (число записей о регистрации, например динамика регистраций). Если запрос относится
 к нескольким показателям, другой программе, общим вопросам, выгрузке личных данных,
-неподдерживаемым метрикам, фильтрам или действиям, верни только {"intent":"unsupported"}.
-Допустимы уточнения к предыдущему отчету. Укажи только явно запрошенные изменения.
+неподдерживаемым метрикам, фильтрам или действиям, укажи intent=unsupported.
+Заполни все поля. Для неупомянутых параметров верни пустую строку "", для group_by — [].
+В уточнении укажи только явно запрошенные изменения, не повторяй старые параметры.
 «По дням регистрации» в продолжении диалога меняет разбивку, сохраняя показатель.
 period содержит точную цитату фразы с датой или периодом, без вычисления даты и года.
-Весь период передавай как точную цитату или null. «В декабре» сохраняй как «декабре».
-case и city содержат точное название из запроса без кавычек, без изменения букв и формы.
-null в case/city/team означает явное снятие фильтра. team: with или without команды.
+Весь период передавай как точную цитату. «В декабре» сохраняй как «декабре».
+case и city содержат только точное название из запроса без кавычек, без перевода и изменения формы.
+«По каждому кейсу» и «по городам» задают только разбивку. Если названия нет, case и city равны "".
+team: with — с командой, without — без команды. Если фильтр надо снять, укажи его в clear.
+clear содержит только явно снимаемые фильтры, в остальных случаях верни [].
 group_by содержит все явно запрошенные разбивки, none означает без разбивки.
 Сдачи поддерживают кейс, период и разбивку по кейсам. Участники поддерживают город,
 наличие команды, период и разбивку по городу, дню регистрации или наличию команды.
 Записи регистраций поддерживают только период и разбивку по дням.
+Пример «Сколько участников без команды?»:
+{"intent":"report","report":"participants","period":"","group_by":[],"case":"","city":"","team":"without","clear":[]}
+Пример «Сколько решений по каждому кейсу за 5 мая?»:
+{"intent":"report","report":"submissions","period":"5 мая","group_by":["case"],"case":"","city":"","team":"","clear":[]}
 """.strip()
+MODEL_FIELDS = {
+    "intent": {"type": "string", "enum": ["report", "unsupported"]},
+    "report": {"type": "string", "enum": ["", *sorted(REPORT_FIELDS)]},
+    "period": {"type": "string"},
+    "group_by": {"type": "array", "items": {"type": "string", "enum": list(GROUP_LABELS)}},
+    "case": {"type": "string"},
+    "city": {"type": "string"},
+    "team": {"type": "string", "enum": ["", "with", "without"]},
+    "clear": {"type": "array", "items": {"type": "string", "enum": ["case", "city", "team"]}},
+}
 JSON_SCHEMA = {
     "type": "object",
-    "properties": {
-        "intent": {"enum": ["report", "unsupported"]},
-        "report": {"enum": sorted(REPORT_FIELDS)},
-        "period": {"type": ["string", "null"], "maxLength": 120},
-        "group_by": {
-            "type": "array",
-            "items": {"enum": list(GROUP_LABELS)},
-            "minItems": 1,
-            "maxItems": len(GROUP_LABELS),
-            "uniqueItems": True,
-        },
-        "case": {"type": ["string", "null"], "maxLength": 120},
-        "city": {"type": ["string", "null"], "maxLength": 120},
-        "team": {"enum": ["with", "without", None]},
-    },
-    "required": ["intent"],
+    "properties": MODEL_FIELDS,
+    "required": list(MODEL_FIELDS),
     "additionalProperties": False,
 }
 
@@ -216,11 +219,38 @@ def _local_patch(message, state, reports, groups, period):
     return changes
 
 
+def model_patch(data, message):
+    """Translate a full structured reply into changes to the current report."""
+    if not isinstance(data, dict) or data.keys() != MODEL_FIELDS.keys():
+        raise ValueError
+    if data["intent"] == "unsupported":
+        return {"intent": "unsupported"}
+    patch = {}
+    for field, spec in MODEL_FIELDS.items():
+        value = data[field]
+        if spec["type"] == "array":
+            if not isinstance(value, list) or any(item not in spec["items"]["enum"] for item in value):
+                raise ValueError
+            if len(set(value)) != len(value):
+                raise ValueError
+        elif not isinstance(value, str) or ("enum" in spec and value not in spec["enum"]):
+            raise ValueError
+        if field != "clear" and value:
+            patch[field] = value
+    for field in data["clear"]:
+        if field in patch:
+            raise ValueError
+        patch[field] = None
+    if not validate_patch(patch, message):
+        raise ValueError
+    return patch
+
+
 def validate_patch(patch, message) -> bool:
     """Check a report proposal's shape and ground its literal fields in the request."""
     if not isinstance(patch, dict) or patch.get("intent") != "report":
         return False
-    if patch.keys() - JSON_SCHEMA["properties"].keys() or len(patch) == 1:
+    if patch.keys() - {"intent", "report", "period", "case", "city", "team", "group_by"} or len(patch) == 1:
         return False
     if "report" in patch and patch["report"] not in tuple(REPORT_FIELDS):
         return False
@@ -359,6 +389,12 @@ def parse_message(
         if not (reports or (state["report"] and (groups or period or ASK.match(plain)))):
             return _unsupported(prior)
         patch = infer(message, prior.copy())
+        # A model cannot silently remove a filter the organizer did not ask to clear.
+        if isinstance(patch, dict) and any(
+            patch.get(field, "") is None and (local or {}).get(field, "") is not None
+            for field in ("case", "city", "team")
+        ):
+            return _unsupported(prior)
         if validate_patch(patch, message) and local:
             for field, value in local.items():
                 if field == "period" and (

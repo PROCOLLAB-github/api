@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 import requests
@@ -18,13 +19,22 @@ from .models import MonthlySpend
 logger = logging.getLogger(__name__)
 ENDPOINT = "https://ai.api.cloud.yandex.net/foundationModels/v1/completion"
 MAX_OUTPUT = 384
-MAX_INPUT = 65536  # Conservative upper bound: the whole Flash context window.
+MAX_INPUT = 65536
 UNAVAILABLE = "Не удалось разобрать запрос. Условия сохранены. Попробуйте повторить."
 EXHAUSTED = "Лимит ИИ-запросов исчерпан. Готовые отчеты и обычные выгрузки доступны."
 
 
 def ai_enabled():
-    return bool(settings.REPORT_AI_API_KEY and settings.REPORT_AI_FOLDER_ID)
+    if not settings.REPORT_AI_API_KEY or not settings.REPORT_AI_FOLDER_ID:
+        return False
+    raw = settings.REPORT_AI_EXPIRES_AT
+    if not raw:
+        return True
+    try:
+        expiry = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return False
+    return timezone.is_aware(expiry) and timezone.now() < expiry
 
 
 def _limit():
@@ -45,6 +55,14 @@ def _price(incoming, outgoing):
     if min(rate_in, rate_out) <= 0:
         raise ReportError("Проверьте настройку тарифа ИИ-запросов.", 503)
     return incoming * rate_in + outgoing * rate_out
+
+
+def _reservation(body):
+    # This request contains text only. Allow one token per ASCII-escaped JSON
+    # byte (six bytes per Cyrillic letter), plus room for model chat framing.
+    # Actual billed tokens are always taken from usage, even above this estimate.
+    request_bytes = len(json.dumps(body, ensure_ascii=True))
+    return _price(min(MAX_INPUT, request_bytes + 2048), MAX_OUTPUT)
 
 
 def reserve(month, maximum, limit):
@@ -82,7 +100,7 @@ def infer(attempt, message, previous):
     }
     month = timezone.now().astimezone(MSK).date().replace(day=1)
     limit = _limit()
-    maximum = _price(MAX_INPUT, MAX_OUTPUT)
+    maximum = _reservation(body)
     reserve(month, maximum, limit)
     # A timeout may happen after billing. Keep the reservation as uncertain spend
     # until reconciled with the provider rather than reopening the same budget.
@@ -100,6 +118,13 @@ def infer(attempt, message, previous):
                 "x-data-logging-enabled": "false",
             },
         )
+        if response.status_code in (400, 401, 403, 404, 429):
+            # The service rejected the request before generation. Never log
+            # payloads, headers or the provider's error body.
+            logger.warning("Сервис ИИ отклонил запрос отчета, HTTP %s", response.status_code)
+            attempt.cost_uncertain = False
+            attempt.cost_microrub = 0
+            raise ReportError(UNAVAILABLE, 503)
         response.raise_for_status()
         result = response.json()["result"]
         usage = result["usage"]
@@ -113,10 +138,7 @@ def infer(attempt, message, previous):
         alternative = result["alternatives"][0]
         if alternative.get("status") != "ALTERNATIVE_STATUS_FINAL":
             raise ValueError
-        patch = json.loads(alternative["message"]["text"])
-        if patch != {"intent": "unsupported"} and not report_parser.validate_patch(patch, message):
-            raise ValueError
-        return patch
+        return report_parser.model_patch(json.loads(alternative["message"]["text"]), message)
     except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise ReportError(UNAVAILABLE, 503) from None
     finally:
