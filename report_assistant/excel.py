@@ -33,11 +33,24 @@ def excel_response(report):
     append("Период", report["period"])
     append("Сформирован", report["generated_at"])
     append("Фильтры", ", ".join(report["filters"]) or "Все")
+    share_requested = report.get("share_requested")
+    base = report.get("base_total")
+    if share_requested:
+        sheet.column_dimensions["C"].width = 18
+        append("Основание доли", report["base_label"], base)
     append(*report["columns"], accent=True)
-    sheet.freeze_panes = "A7"
+    sheet.freeze_panes = f"A{sheet.max_row + 1}"
     for row in report["rows"]:
-        append(*row)
-    append("Итого", report["total"], accent=True)
+        if share_requested:
+            append(*row[:-1], row[-2] / base if base else None)
+            sheet.cell(sheet.max_row, len(row)).number_format = "0.0%"
+        else:
+            append(*row)
+    if share_requested:
+        append("Итого", report["total"], report["total"] / base if base else None, accent=True)
+        sheet.cell(sheet.max_row, len(report["columns"])).number_format = "0.0%"
+    else:
+        append("Итого", report["total"], accent=True)
     for note in report["notes"]:
         append("Примечание", note)
     stream = BytesIO()

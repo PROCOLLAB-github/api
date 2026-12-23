@@ -10,10 +10,10 @@ from django.conf import settings
 from django.db.models import F
 from django.utils import timezone
 
-from partner_programs.services import report_parser
+from partner_programs.services import report_parser, report_parser_v2
 
 from .calculations import MSK
-from .errors import ReportError
+from .errors import InvalidProposal, ReportError
 from .models import MonthlySpend
 
 logger = logging.getLogger(__name__)
@@ -86,17 +86,44 @@ def settle(month, maximum, actual, limit):
 
 def infer(attempt, message, previous):
     context = {k: previous[k] for k in ("report", "start", "end", "team", "group_by") if previous.get(k)}
+    try:
+        return report_parser.model_patch(json.loads(_complete(attempt, message, context, report_parser)), message)
+    except (TypeError, ValueError, RecursionError):
+        raise ReportError(UNAVAILABLE, 503) from None
+
+
+def infer_v2(attempt, message, previous):
+    # Do not send prior user-supplied names, program details or aggregate values.
+    context = {
+        key: previous[key] for key in ("metric", "start", "end", "group_by", "measures")
+        if previous.get(key)
+    }
+    text = _complete(attempt, message, context, report_parser_v2)
+    try:
+        return json.loads(text, object_pairs_hook=_unique)
+    except (TypeError, ValueError, RecursionError):
+        raise InvalidProposal from None
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+def _complete(attempt, message, context, parser):
     body = {
         "modelUri": f"gpt://{settings.REPORT_AI_FOLDER_ID}/aliceai-llm-flash",
         "completionOptions": {"stream": False, "temperature": 0, "maxTokens": str(MAX_OUTPUT)},
         "messages": [
-            {"role": "system", "text": report_parser.PROMPT},
+            {"role": "system", "text": parser.PROMPT},
             {
                 "role": "user",
                 "text": json.dumps({"message": message, "previous": context}, ensure_ascii=False),
             },
         ],
-        "jsonSchema": {"schema": report_parser.JSON_SCHEMA},
+        "jsonSchema": {"schema": parser.JSON_SCHEMA},
     }
     month = timezone.now().astimezone(MSK).date().replace(day=1)
     limit = _limit()
@@ -138,7 +165,7 @@ def infer(attempt, message, previous):
         alternative = result["alternatives"][0]
         if alternative.get("status") != "ALTERNATIVE_STATUS_FINAL":
             raise ValueError
-        return report_parser.model_patch(json.loads(alternative["message"]["text"]), message)
+        return alternative["message"]["text"]
     except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise ReportError(UNAVAILABLE, 503) from None
     finally:

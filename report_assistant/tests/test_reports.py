@@ -22,6 +22,7 @@ PARTICIPANTS = "Сколько из зарегистрировавшихся в 
 
 @override_settings(
     REPORT_ASSISTANT_ENABLED=True,
+    REPORT_ASSISTANT_V2_ENABLED=False,
     REPORT_AI_API_KEY="",
     PROGRAM_SOLUTIONS_ENABLED=True,
     PASSWORD_HASHERS=["django.contrib.auth.hashers.MD5PasswordHasher"],

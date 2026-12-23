@@ -16,6 +16,7 @@ SECRET_KEY = config("DJANGO_SECRET_KEY", default="django-default-secret-key", ca
 
 DEBUG = config("DEBUG", default=False, cast=bool)
 REPORT_ASSISTANT_ENABLED = config("REPORT_ASSISTANT_ENABLED", default=False, cast=bool)
+REPORT_ASSISTANT_V2_ENABLED = config("REPORT_ASSISTANT_V2_ENABLED", default=True, cast=bool)
 REPORT_AI_API_KEY = config("REPORT_AI_API_KEY", default="")
 REPORT_AI_FOLDER_ID = config("REPORT_AI_FOLDER_ID", default="")
 REPORT_AI_EXPIRES_AT = config("REPORT_AI_EXPIRES_AT", default="")
