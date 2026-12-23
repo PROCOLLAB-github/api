@@ -51,8 +51,7 @@ jobs:
                 env = os.environ
                 db = psycopg2.connect(dbname=env["DATABASE_NAME"], user=env["DATABASE_USER"],
                     password=env["DATABASE_PASSWORD"], host=env["DATABASE_HOST"], port=env["DATABASE_PORT"],
-                    connect_timeout=7, application_name="programs_942_readonly",
-                    options="-c default_transaction_read_only=on -c statement_timeout=15000 -c lock_timeout=2000 -c row_security=off")
+                    connect_timeout=12)
                 try:
                     db.set_session(isolation_level="REPEATABLE READ", readonly=True)
                     with db.cursor() as cur:
@@ -61,7 +60,11 @@ jobs:
                             return cur.fetchone()[0]
                         if one("SHOW transaction_read_only") != "on" or one("SHOW transaction_isolation") != "repeatable read":
                             raise RuntimeError("transaction settings")
+                        cur.execute("SET LOCAL statement_timeout = '15s'")
+                        cur.execute("SET LOCAL lock_timeout = '2s'")
+                        cur.execute("SET LOCAL row_security = off")
                         print("AUDIT_READ_ONLY=on", flush=True)
+                        print("AUDIT_PRIMARY="+str(int(not one("SELECT pg_is_in_recovery()"))), flush=True)
                         tables = [
                             "partner_programs_programsolution", "partner_programs_programsolutionanswer",
                             "partner_programs_programsolutionmember", "partner_programs_solutioninvitation",
@@ -92,6 +95,8 @@ jobs:
             try:
                 check()
             except Exception as exc:
+                reason = next((name for pattern, name in (("authentication failed","auth"),("unsupported startup","startup"),("timeout","timeout"),("resolve","dns"),("does not exist","missing"),("no pg_hba","hba"),("refused","refused"),("capacity","capacity"),("too many","busy"),("connect","connection")) if pattern in str(exc).lower()),"other")
+                print("AUDIT_REASON="+reason, flush=True)
                 print("AUDIT_FAILED="+type(exc).__name__+" SQLSTATE="+str(getattr(exc, "pgcode", None)), flush=True)
                 sys.exit(1)
             PY
