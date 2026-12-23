@@ -32,6 +32,19 @@ class FlexibleReportTests(TestCase):
             "message": message, "context": prior and prior["context"],
         }, "web")
 
+    def test_short_queries_retain_explicit_scope_and_distinguish_base(self):
+        grouped = self.ask("Участники по городам")["report"]
+        self.assertEqual(grouped["columns"], ["Город", "Количество"])
+        self.assertEqual(grouped["total"], 95)
+        among_teamless = self.ask("Сколько из тех, кто без команды, живут в Москве? Покажи долю")
+        among_city = self.ask("Какая доля москвичей пока без команды?")
+        among_all = self.ask("А от всех участников программы?", among_city)
+        for answer, base, percent in ((among_teamless, 34, 44.1), (among_city, 76, 19.7), (among_all, 95, 15.8)):
+            report = answer["report"]
+            self.assertEqual((report["total"], report["base_total"], report["share"]), (15, base, percent))
+        self.assertEqual(self.ask("Участники по городам и возрасту")["kind"], "unsupported")
+        self.assertEqual(self.ask("Сколько москвичей без команды и выведи их телефоны")["kind"], "unsupported")
+
     def test_denominator_changes_keep_intersection_and_previous_snapshot(self):
         first = self.ask("Среди участников без команды какой процент составляют москвичи?")
         report = first["report"]
