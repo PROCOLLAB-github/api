@@ -18,6 +18,9 @@ from vacancy.models import Vacancy
 
 @app.task
 def send_email(data: EmailParamsType):
+    # A previous worker may have queued mail pointing to a retired route.
+    if data["message_type"] == "solution_rated":
+        return
     context_data = ContextDataDict(
         text=create_text_for_email(data),
         title=message_type_to_title[data["message_type"]],

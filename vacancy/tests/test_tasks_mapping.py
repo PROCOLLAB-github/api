@@ -12,6 +12,33 @@ from vacancy.tests.helpers import create_old_vacancy, create_project, create_use
 
 
 class VacancyEmailMappingTests(TestCase):
+    @patch("vacancy.tasks.send_mass_mail")
+    @patch("vacancy.tasks.prepare_mail_data")
+    def test_retired_rating_mail_is_ignored_even_if_queued(self, prepare, send):
+        send_email({"message_type": "solution_rated", "user_id": 1, "schema_id": 2})
+        prepare.assert_not_called()
+        send.assert_not_called()
+
+    @patch("vacancy.tasks.send_mass_mail")
+    @patch("vacancy.tasks.prepare_mail_data")
+    def test_project_rating_mail_still_opens_the_project(self, prepare, send):
+        prepare.return_value = {"messages": ["mail"]}
+        send_email(
+            {
+                "message_type": MessageTypeEnum.PROJECT_RATED.value,
+                "user_id": 1,
+                "schema_id": 2,
+                "project_name": "Проект",
+                "project_id": 10,
+                "program_name": "Программа",
+            }
+        )
+        context = prepare.call_args.args[0].context_data
+        self.assertEqual(
+            context["button_link"], "https://app.procollab.ru/office/projects/10"
+        )
+        send.assert_called_once_with(messages=["mail"])
+
     def test_responded_email_points_to_project_responses(self):
         data = {
             "message_type": MessageTypeEnum.RESPONDED.value,
