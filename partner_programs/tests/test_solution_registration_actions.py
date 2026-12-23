@@ -12,7 +12,9 @@ from django.utils import timezone
 from partner_programs.models import PartnerProgram, PartnerProgramUserProfile
 from partner_programs.services import solution_archive_actions as archive
 from partner_programs.services import solution_registration_actions as actions
+from partner_programs.services.report_cases import solution_snapshot_case
 from partner_programs.solution_models import (
+    ProgramSolution,
     ProgramSolutionMember,
     SolutionAdministrativeChange,
     SolutionInvitation,
@@ -583,6 +585,12 @@ class SolutionRegistrationMigrationTests(RegistrationFixture, TransactionTestCas
         self.wire(
             self.archive_apply(self.archive_command()), schema="SolutionArchiveReceipt"
         )
+        # A work archived on 0037 has its snapshot but no 0050 case column.
+        original_case = self.solution.original_case_name
+        self.assertEqual(original_case, "Задача 1")
+        ProgramSolution.all_objects.filter(pk=self.solution.pk).update(
+            original_case_name=None
+        )
         before = self.retained()
         executor = MigrationExecutor(connection)
         leaf = executor.loader.graph.leaf_nodes()
@@ -598,6 +606,9 @@ class SolutionRegistrationMigrationTests(RegistrationFixture, TransactionTestCas
             executor = MigrationExecutor(connection)
             executor.migrate(leaf)
             self.assertEqual(self.retained(), before)
+            self.assertEqual(
+                solution_snapshot_case(self.solution.submission_snapshot), original_case
+            )
             self.assertEqual(
                 list(
                     SolutionAdministrativeChange.objects.order_by("pk").values(*columns)
