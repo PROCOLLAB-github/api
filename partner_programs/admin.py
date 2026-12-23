@@ -26,6 +26,7 @@ from chats.models import ProgramChannel
 from chats.permissions import accessible_chats
 from core.utils import XlsxFileToExport, build_xlsx_download_response
 from mailing.views import MailingTemplateRender
+from report_assistant.admin_views import ReportAdminMixin
 from partner_programs.models import (
     PartnerProgram,
     PartnerProgramField,
@@ -110,6 +111,7 @@ class PartnerProgramFieldInline(admin.TabularInline):
 
 @admin.register(PartnerProgram)
 class PartnerProgramAdmin(
+    ReportAdminMixin,
     ProgramPublicationAdminMixin,
     ProgramRegistrationAdminMixin,
     ProgramCertificateFontsAdminMixin,
@@ -253,6 +255,7 @@ class PartnerProgramAdmin(
     def change_view(self, request, object_id, form_url="", extra_context=None):
         extra_context = {
             **(extra_context or {}),
+            "reports_link": self.reports_link(request, self._program_id(object_id)),
             "can_open_program_channel": accessible_chats(request.user, ProgramChannel)
             .filter(pk=self._program_id(object_id))
             .exists(),

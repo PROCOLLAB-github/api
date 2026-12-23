@@ -1,0 +1,196 @@
+{% extends "admin/base_site.html" %}
+{% block extrastyle %}
+{{ block.super }}
+<style>
+  #report-panel { max-width: 760px; margin: 0 auto; --accent: #6138c7; }
+  #report-panel .toolbar, #report-panel .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  #report-panel select, #report-panel textarea { min-width: 0; width: auto; flex: 1 1 220px; font-size: 15px; }
+  #report-panel select { max-width: 100%; height: 40px; }
+  #report-panel button { cursor: pointer; min-height: 40px; font-size: 14px; padding: 8px 14px;
+    color: var(--body-fg); border: 1px solid var(--border-color); border-radius: 9px; background: var(--body-bg); }
+  #report-panel button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #report-panel button:disabled { opacity: .6; cursor: wait; }
+  #report-panel button:hover { border-color: var(--accent); }
+  #report-panel .toolbar { padding-bottom: 16px; }
+  #report-panel .thread { min-height: 170px; max-height: 55vh; overflow-y: auto; padding: 18px 4px;
+    border-block: 1px solid var(--hairline-color); overflow-wrap: anywhere; }
+  #report-panel .thread p { font-size: 15px; line-height: 1.5; margin: 0 0 12px; }
+  #report-panel .mine { width: fit-content; max-width: 85%; margin: 20px 0 14px auto !important;
+    background: #f0ebff; color: #2e2150; padding: 10px 14px; border-radius: 12px; }
+  #report-panel table { width: 100%; margin-bottom: 10px; }
+  #report-panel td, #report-panel th { font-size: 14px; padding: 9px 10px; }
+  #report-panel tr > :last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  #report-panel tfoot { font-weight: bold; }
+  #report-panel .composer { margin: 14px 0; display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
+  #report-panel textarea { font-family: inherit; resize: vertical; padding: 10px; max-width: 100%; }
+  #report-panel .thread .muted, #report-panel .muted { font-size: 13px; color: var(--body-quiet-color); }
+  #report-panel h2 { font-size: 19px; margin: 14px 0 8px; }
+  #report-panel :focus-visible { outline: 2px solid #8761e7; outline-offset: 2px; }
+  @media (max-width: 560px) {
+    #report-panel .composer button, #report-panel .toolbar select { width: 100%; }
+    #report-panel .thread { max-height: 51dvh; }
+  }
+</style>
+{% endblock %}
+{% block breadcrumbs %}
+<div class="breadcrumbs"><a href="{% url 'admin:index' %}">Главная</a> ›
+<a href="{% url 'admin:partner_programs_partnerprogram_changelist' %}">Программы</a> ›
+<a href="{% url 'admin:partner_programs_partnerprogram_change' program.pk %}">{{ program.name }}</a> › Отчеты</div>
+{% endblock %}
+{% block content_title %}{% endblock %}
+{% block content %}
+<section id="report-panel">
+  <h1>Отчеты</h1>
+  <div class="toolbar">
+    <label for="report-program">Программа</label>
+    <select id="report-program">
+      {% for choice in choices %}<option value="{{ choice.url }}"{% if choice.id == program.pk %} selected{% endif %}>{{ choice.name }}</option>{% endfor %}
+    </select>
+    <button id="report-new" type="button">Новый запрос</button>
+  </div>
+  {% if local_mode %}<p class="muted">Тестовый режим без ИИ</p>{% endif %}
+  <div id="report-thread" class="thread" role="log" aria-live="polite" aria-label="Диалог об отчетах"></div>
+  <div id="report-status" role="status"></div>
+  <form id="report-form" class="composer">
+    {% csrf_token %}
+    <textarea id="report-message" rows="2" required maxlength="600" aria-label="Запрос на отчет" placeholder="Напишите, что посчитать"></textarea>
+    <button class="primary" type="submit">Отправить</button>
+  </form>
+  <p class="muted">Все даты и время указаны по Москве. Файл доступен 30 минут. Укажите условия без личных данных.</p>
+</section>
+<script>
+(() => {
+  const panel = document.getElementById('report-panel');
+  const get = name => document.getElementById('report-' + name);
+  const thread = get('thread'), form = get('form'), input = get('message');
+  const picker = get('program'), page = picker.value, status = get('status');
+  let context = null, busy = false, denied = false;
+  function add(parent, tag, text = '', cls = '') {
+    const node = document.createElement(tag);
+    node.textContent = text; node.className = cls; parent.appendChild(node);
+    return node;
+  }
+  function button(parent, label, action, cls) {
+    const node = add(parent, 'button', label, cls);
+    node.type = 'button'; node.addEventListener('click', action);
+  }
+  function suggestions(labels) {
+    const list = add(thread, 'div', '', 'actions');
+    labels.forEach(label => button(list, label, () => send({message: label})));
+  }
+  function reset() {
+    context = null; input.value = ''; status.replaceChildren(); thread.replaceChildren();
+    add(thread, 'h2', 'Какой отчет собрать?');
+    suggestions([{% if program.is_competitive %}'Сколько решений по каждому кейсу?',{% endif %}
+      'Сколько участников?', 'Участники по городам', 'Динамика регистраций по дням']);
+    input.focus();
+  }
+  function revoke() {
+    denied = true; thread.replaceChildren(); context = null; input.value = '';
+    status.textContent = 'Нет доступа к отчетам программы. Вернитесь к списку программ.';
+    panel.querySelectorAll('button,textarea,select').forEach(el => el.disabled = true);
+  }
+  function showReport(report, token) {
+    add(thread, 'h2', report.title);
+    add(thread, 'p', [report.program, report.period, ...report.filters].join(' · '));
+    add(thread, 'p', 'Сформирован ' + report.generated_at, 'muted');
+    const table = add(thread, 'table');
+    function row(parent, data, tag) {
+      const line = add(parent, 'tr');
+      data.forEach(value => add(line, tag, value));
+    }
+    row(add(table, 'thead'), report.columns, 'th');
+    const body = add(table, 'tbody');
+    report.rows.forEach(data => row(body, data, 'td'));
+    row(add(table, 'tfoot'), ['Итого', report.total], 'td');
+    report.notes.forEach(note => add(thread, 'p', note, 'muted'));
+    const actions = add(thread, 'div', '', 'actions');
+    button(actions, 'Скачать Excel', () => perform({excel: report.id, context: token}), 'primary');
+    button(actions, 'Обновить', () => send({refresh: true, context: token}));
+    requestAnimationFrame(() => {
+      if (!actions.isConnected || denied) return;
+      fetch(page, {method: 'POST', headers: {'Content-Type': 'application/json',
+        'X-CSRFToken': form.elements.csrfmiddlewaretoken.value}, body: JSON.stringify({shown: report.id})
+      }).then(res => { if (res.redirected || [401, 403, 404].includes(res.status)) revoke(); }).catch(() => {});
+    });
+  }
+  function send(data) {
+    if (busy || denied) return;
+    if (data.message) add(thread, 'p', data.message, 'mine');
+    input.value = '';
+    perform({context, ...data, request_id: crypto.randomUUID()});
+  }
+  async function perform(data) {
+    if (busy || denied) return;
+    busy = true; status.textContent = data.excel ? 'Готовим файл…' : 'Обрабатываем запрос…';
+    panel.querySelectorAll('button,select').forEach(el => el.disabled = true);
+    try {
+      const response = data.excel ? await fetch(page + data.excel + '/excel/', {cache: 'no-store'})
+        : await fetch(page, {method: 'POST', headers: {'Content-Type': 'application/json',
+          'X-CSRFToken': form.elements.csrfmiddlewaretoken.value}, body: JSON.stringify(data)});
+      if (denied || response.redirected || [401, 403, 404].includes(response.status)) return revoke();
+      if (!response.ok) {
+        const problem = await response.json();
+        status.textContent = problem.detail || 'Не удалось получить отчет.';
+        if (response.status === 410) {
+          button(status, 'Обновить', () => send({refresh: true, context: data.context}));
+        } else if (response.status >= 500 || response.status === 409) {
+          button(status, 'Повторить', () => perform({...data, retry: true, request_id: crypto.randomUUID()}));
+        }
+        return;
+      }
+      status.replaceChildren();
+      if (data.excel) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(await response.blob()); link.download = 'Отчет.xlsx';
+        link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      } else {
+        const result = await response.json();
+        if (denied) return;
+        context = result.context;
+        if (result.report) showReport(result.report, context);
+        else add(thread, 'p', result.message);
+        if (result.choices?.length) suggestions(result.choices);
+      }
+    } catch {
+      if (denied) return;
+      status.textContent = 'Не удалось подключиться. ';
+      button(status, 'Повторить', () => perform(data));
+    } finally {
+      busy = false;
+      if (!denied) {
+        panel.querySelectorAll('button,select').forEach(el => el.disabled = false);
+        thread.scrollTop = thread.scrollHeight; input.focus();
+      }
+    }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (input.value.trim()) send({message: input.value.trim()});
+  });
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault(); form.requestSubmit();
+    }
+  });
+  get('new').addEventListener('click', reset);
+  picker.addEventListener('change', () => {
+    if ((context || input.value) && !confirm('При смене программы диалог очистится. Продолжить?')) {
+      picker.value = page; return;
+    }
+    location.assign(picker.value);
+  });
+  async function checkAccess() {
+    if (denied || document.hidden) return;
+    try {
+      const res = await fetch(page + '?access=1', {cache: 'no-store'});
+      if (res.redirected || [401, 403, 404].includes(res.status)) revoke();
+    } catch { /* Revalidate on the next foreground event and on every action. */ }
+  }
+  window.addEventListener('pageshow', checkAccess);
+  window.addEventListener('focus', checkAccess);
+  document.addEventListener('visibilitychange', checkAccess);
+  reset();
+})();
+</script>
+{% endblock %}

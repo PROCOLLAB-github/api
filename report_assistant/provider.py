@@ -1,0 +1,123 @@
+"""Alice can return a constrained query patch only. No database or tool access."""
+
+import json
+import logging
+from decimal import Decimal, InvalidOperation
+
+import requests
+from django.conf import settings
+from django.db.models import F
+from django.utils import timezone
+
+from partner_programs.services import report_parser
+
+from .calculations import MSK
+from .errors import ReportError
+from .models import MonthlySpend
+
+logger = logging.getLogger(__name__)
+ENDPOINT = "https://ai.api.cloud.yandex.net/foundationModels/v1/completion"
+MAX_OUTPUT = 384
+MAX_INPUT = 65536  # Conservative upper bound: the whole Flash context window.
+UNAVAILABLE = "Не удалось разобрать запрос. Условия сохранены. Попробуйте повторить."
+EXHAUSTED = "Лимит ИИ-запросов исчерпан. Готовые отчеты и обычные выгрузки доступны."
+
+
+def ai_enabled():
+    return bool(settings.REPORT_AI_API_KEY and settings.REPORT_AI_FOLDER_ID)
+
+
+def _limit():
+    raw = settings.REPORT_AI_MONTHLY_RUB
+    if raw in (None, ""):
+        return None
+    try:
+        amount = Decimal(str(raw))
+        if amount.is_finite() and 0 <= amount <= 10**9:
+            return int(amount * 10**6)
+    except InvalidOperation:
+        pass
+    raise ReportError("Проверьте настройку лимита ИИ-запросов.", 503)
+
+
+def _price(incoming, outgoing):
+    rate_in, rate_out = settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB
+    if min(rate_in, rate_out) <= 0:
+        raise ReportError("Проверьте настройку тарифа ИИ-запросов.", 503)
+    return incoming * rate_in + outgoing * rate_out
+
+
+def reserve(month, maximum, limit):
+    MonthlySpend.objects.get_or_create(month=month)
+    ledger = MonthlySpend.objects.filter(month=month)
+    if limit is not None:
+        ledger = ledger.filter(spent_microrub__lte=limit - maximum - F("reserved_microrub"))
+    if not ledger.update(reserved_microrub=F("reserved_microrub") + maximum):
+        raise ReportError(EXHAUSTED, 429)
+
+
+def settle(month, maximum, actual, limit):
+    ledger = MonthlySpend.objects.filter(month=month)
+    ledger.update(
+        spent_microrub=F("spent_microrub") + actual,
+        reserved_microrub=F("reserved_microrub") - maximum,
+    )
+    if limit and ledger.filter(warned=False, spent_microrub__gte=(limit * 8 // 10)).update(warned=True):
+        logger.warning("Израсходовано не менее 80%% месячного лимита ИИ-запросов за %s", month)
+
+
+def infer(attempt, message, previous):
+    context = {k: previous[k] for k in ("report", "start", "end", "team", "group_by") if previous.get(k)}
+    body = {
+        "modelUri": f"gpt://{settings.REPORT_AI_FOLDER_ID}/aliceai-llm-flash",
+        "completionOptions": {"stream": False, "temperature": 0, "maxTokens": str(MAX_OUTPUT)},
+        "messages": [
+            {"role": "system", "text": report_parser.PROMPT},
+            {
+                "role": "user",
+                "text": json.dumps({"message": message, "previous": context}, ensure_ascii=False),
+            },
+        ],
+        "jsonSchema": {"schema": report_parser.JSON_SCHEMA},
+    }
+    month = timezone.now().astimezone(MSK).date().replace(day=1)
+    limit = _limit()
+    maximum = _price(MAX_INPUT, MAX_OUTPUT)
+    reserve(month, maximum, limit)
+    # A timeout may happen after billing. Keep the reservation as uncertain spend
+    # until reconciled with the provider rather than reopening the same budget.
+    attempt.cost_uncertain = True
+    attempt.cost_microrub = maximum
+    try:
+        response = requests.post(
+            ENDPOINT,
+            json=body,
+            timeout=(3, 12),
+            allow_redirects=False,
+            headers={
+                "Authorization": "Api-Key " + settings.REPORT_AI_API_KEY,
+                "x-folder-id": settings.REPORT_AI_FOLDER_ID,
+                "x-data-logging-enabled": "false",
+            },
+        )
+        response.raise_for_status()
+        result = response.json()["result"]
+        usage = result["usage"]
+        incoming = int(usage["inputTextTokens"])
+        outgoing = int(usage["completionTokens"])
+        if not (0 <= incoming <= MAX_INPUT and 0 <= outgoing <= MAX_OUTPUT):
+            raise ValueError
+        attempt.input_tokens, attempt.output_tokens = incoming, outgoing
+        attempt.cost_microrub = _price(incoming, outgoing)
+        attempt.cost_uncertain = False
+        alternative = result["alternatives"][0]
+        if alternative.get("status") != "ALTERNATIVE_STATUS_FINAL":
+            raise ValueError
+        patch = json.loads(alternative["message"]["text"])
+        if patch != {"intent": "unsupported"} and not report_parser.validate_patch(patch, message):
+            raise ValueError
+        return patch
+    except (requests.RequestException, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        raise ReportError(UNAVAILABLE, 503) from None
+    finally:
+        settle(month, maximum, attempt.cost_microrub, limit)

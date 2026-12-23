@@ -13,7 +13,7 @@ on:
         description: "DEV operation"
         type: choice
         default: deploy
-        options: [deploy, verify_direct_dialog, prepare_direct_dialog_storage, recover_direct_dialog_fixture, verify_solution_rollback, prepare_solution_browser, finalize_solution_browser, verify_program_publication, grant_program_creator_11, dependency_backup, dependency_verify, prepare_pr517_closeout, prepare_expert_rating, verify_program_management]
+        options: [deploy, verify_direct_dialog, prepare_direct_dialog_storage, recover_direct_dialog_fixture, verify_solution_rollback, prepare_solution_browser, finalize_solution_browser, verify_program_publication, grant_program_creator_11, dependency_backup, dependency_verify, prepare_pr517_closeout, prepare_expert_rating, verify_program_management, verify_report_assistant]
       dependency_backup_key:
         description: "Ключ резервной копии для проверки сохранности данных dev"
         type: string
@@ -67,6 +67,10 @@ jobs:
             DEV_SERVER_PASSWORD: ${{ secrets.DEV_SERVER_PASSWORD }}
             DEV_SSH_HOST_KEY_SHA256: ${{ vars.DEV_SSH_HOST_KEY_SHA256 }}
             PROGRAM_REGISTRATION_REQUEST_EMAILS: ${{ secrets.PROGRAM_REGISTRATION_REQUEST_EMAILS }}
+            REPORT_AI_API_KEY: ${{ secrets.DEV_REPORT_AI_API_KEY }}
+            REPORT_AI_FOLDER_ID: ${{ secrets.DEV_REPORT_AI_FOLDER_ID }}
+            REPORT_AI_MONTHLY_RUB: ${{ vars.DEV_REPORT_AI_MONTHLY_RUB }}
+            REPORT_ASSISTANT_ENABLED: ${{ vars.DEV_REPORT_ASSISTANT_ENABLED || 'true' }}
             DEV_DEPLOY_SCRIPT: |
               set +x
               set -eu
@@ -116,6 +120,7 @@ jobs:
               echo "EMAIL_USER=${{ secrets.EMAIL_USER }}" >> .env
               echo "UNISENDER_GO_API_KEY=${{ secrets.UNISENDER_GO_API_KEY }}" >> .env
               printf 'PROGRAM_REGISTRATION_REQUEST_EMAILS=%s\n' "$(printf '%s' "$registration_request_emails_b64" | base64 -d)" >> .env
+              printf '%s' "$reports_env_b64" | base64 -d >> .env
 
               chmod 600 .env
 
@@ -296,6 +301,11 @@ jobs:
                   raise SystemExit("vacancy.0010_vacancy_city is not applied")
 
               print("vacancy.0010_vacancy_city applied")
+              if ("report_assistant", "0001_initial") not in applied:
+                  raise SystemExit("Report migration missing")
+              from django.conf import settings
+              from report_assistant.provider import ai_enabled
+              print("Report assistant enabled:", settings.REPORT_ASSISTANT_ENABLED, "AI configured:", ai_enabled())
               PY
 
               docker compose -f docker-compose.dev-ci.yml exec -T web python - <<'PY'
@@ -404,7 +414,22 @@ jobs:
             if [ -n "$registration_request_emails_b64" ]; then
               echo "::add-mask::$registration_request_emails_b64"
             fi
-            export DEV_DEPLOY_SCRIPT="registration_request_emails_b64='$registration_request_emails_b64'
+            reports_env_b64="$(python3 - <<'PY'
+            import base64, os, re
+            names = ("REPORT_AI_API_KEY", "REPORT_AI_FOLDER_ID", "REPORT_AI_MONTHLY_RUB", "REPORT_ASSISTANT_ENABLED")
+            values = {key: os.environ.get(key, "") for key in names}
+            if not all(re.fullmatch(r"[a-zA-Z0-9._=-]*", v) for v in values.values()):
+                raise SystemExit("Invalid report setting")
+            if not re.fullmatch(r"(?:[0-9]{1,9}(?:\.[0-9]{1,6})?)?", values["REPORT_AI_MONTHLY_RUB"]):
+                raise SystemExit("Invalid test budget")
+            if values["REPORT_ASSISTANT_ENABLED"].lower() not in ("true", "false"):
+                raise SystemExit("Invalid report switch")
+            print(base64.b64encode("".join(f"{k}={v}\n" for k,v in values.items()).encode()).decode())
+            PY
+            )"
+            echo "::add-mask::$reports_env_b64"
+            export DEV_DEPLOY_SCRIPT="reports_env_b64='$reports_env_b64'
+            registration_request_emails_b64='$registration_request_emails_b64'
             $DEV_DEPLOY_SCRIPT"
             node scripts/dev_ci_ssh.cjs
   solution-acceptance:
@@ -443,6 +468,7 @@ jobs:
           const phases = { verify_solution_rollback: 'verify_rollback', prepare_solution_browser: 'prepare_browser', finalize_solution_browser: 'finalize_browser', verify_program_publication: 'verify_publication', grant_program_creator_11: 'grant_creator_11', prepare_pr517_closeout: 'prepare_pr517_closeout' };
           phases.prepare_expert_rating = 'prepare_expert_rating';
           phases.verify_program_management = 'verify_program_management';
+          phases.verify_report_assistant = 'verify_report_assistant';
           if (!/^[0-9a-f]{40}$/.test(sha) || !phases[operation] || !/^[a-z0-9-]{8,50}$/.test(key) || !/^[1-9][0-9]{0,8}$/.test(manager)) throw new Error('Invalid acceptance arguments');
           if (!['true', 'false'].includes(applyFixture)) throw new Error('Invalid fixture apply flag');
           const phase = phases[operation];
@@ -450,6 +476,7 @@ jobs:
           const acceptanceFiles = {
             prepare_expert_rating: 'scripts/prepare_expert_rating_dev.py',
             verify_program_management: 'scripts/verify_program_management_dev.py',
+            verify_report_assistant: 'scripts/verify_report_assistant_dev.py',
           };
           const source = fs.readFileSync(acceptanceFiles[phase] ?? file, 'utf8');
           const script = [

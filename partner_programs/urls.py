@@ -152,6 +152,7 @@ from partner_programs.certificate_views import (
 )
 
 from partner_programs.permissions import program_view
+from report_assistant.views import ReportExcel, ReportPrograms, ReportQuery
 from partner_programs.program_launch_views import (
     ProgramCapabilitiesView,
     ProgramDraftCreateView,
@@ -165,6 +166,13 @@ from partner_programs.program_launch_views import (
 app_name = "partner_programs"
 
 urlpatterns = [
+    path("report-assistant/", program_view(ReportPrograms), name="report-programs"),
+    path("<int:pk>/report-assistant/", program_view(ReportQuery), name="report-query"),
+    path(
+        "<int:pk>/report-assistant/<uuid:result_id>/excel/",
+        program_view(ReportExcel),
+        name="report-excel",
+    ),
     path(
         "capabilities/",
         program_view(ProgramCapabilitiesView),

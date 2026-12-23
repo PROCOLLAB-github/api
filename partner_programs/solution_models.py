@@ -26,6 +26,7 @@ class ProgramSolution(models.Model):
     )
     submitted_at = models.DateTimeField(null=True, blank=True)
     submission_snapshot = models.JSONField(null=True, blank=True)
+    original_case_name = models.TextField(null=True, blank=True, editable=False)
     published_at = models.DateTimeField(
         null=True, blank=True, editable=False, verbose_name="Дата публикации"
     )
@@ -58,6 +59,7 @@ class ProgramSolution(models.Model):
         # Дату устанавливает publisher. Обычный save, в том числе устаревшего
         # экземпляра, не публикует работу и не отзывает состоявшуюся публикацию.
         self.published_at = previous.published_at if previous else None
+        self.original_case_name = previous.original_case_name if previous else None
         for field in (
             "archived_at",
             "archived_by_id",
@@ -100,6 +102,17 @@ class ProgramSolution(models.Model):
                     "Сданное решение нельзя изменять или возвращать в черновик.",
                     code="team_frozen",
                 )
+        fields = kwargs.get("update_fields")
+        if (
+            self.status == "submitted"
+            and (previous is None or previous.status != "submitted")
+            and (fields is None or {"status", "submission_snapshot"} <= set(fields))
+        ):
+            from partner_programs.services.report_cases import solution_snapshot_case
+
+            self.original_case_name = solution_snapshot_case(self.submission_snapshot)
+            if fields is not None:
+                kwargs["update_fields"] = {*fields, "original_case_name"}
         return super().save(*args, **kwargs)
 
     class Meta:
