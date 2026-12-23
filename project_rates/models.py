@@ -10,17 +10,24 @@ from .validators import ProjectScoreValidator
 User = get_user_model()
 
 
+def preserved_criteria_programs(programs):
+    scored_programs = SolutionScore.objects.using(programs.db).values(
+        "criteria__partner_program_id"
+    )
+    return programs.filter(
+        models.Q(solution_storage_mode="solution") | models.Q(pk__in=scored_programs)
+    )
+
+
 class CriteriaQuerySet(models.QuerySet):
     @transaction.atomic
     def delete(self):
         from .criteria_policy import locked
 
         programs = (
-            PartnerProgram.objects.select_for_update()
-            .filter(
-                pk__in=self.values("partner_program_id"),
-                solution_storage_mode="solution",
-            )
+            preserved_criteria_programs(PartnerProgram._base_manager.using(self.db))
+            .select_for_update()
+            .filter(pk__in=self.values("partner_program_id"))
             .order_by("pk")
         )
         if any(locked(program) for program in programs):
@@ -79,10 +86,11 @@ class Criteria(models.Model):
         changed = previous is None or any(
             getattr(previous, field) != getattr(self, field) for field in definition
         )
-        # All criteria editors share the same lock as the first Solution score.
+        # Preserve definitions used by historical solution scores.
         programs = (
-            PartnerProgram.objects.select_for_update()
-            .filter(pk__in=program_ids, solution_storage_mode="solution")
+            preserved_criteria_programs(PartnerProgram._base_manager.all())
+            .select_for_update()
+            .filter(pk__in=program_ids)
             .order_by("pk")
         )
         if changed and any(locked(program) for program in programs):
@@ -96,9 +104,9 @@ class Criteria(models.Model):
 
         with transaction.atomic(using=using):
             program = (
-                PartnerProgram.objects.using(using)
+                preserved_criteria_programs(PartnerProgram._base_manager.using(using))
                 .select_for_update()
-                .filter(pk=self.partner_program_id, solution_storage_mode="solution")
+                .filter(pk=self.partner_program_id)
                 .first()
             )
             if program and locked(program):

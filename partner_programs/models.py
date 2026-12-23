@@ -90,6 +90,13 @@ class OrganizerInvitation(models.Model):
         indexes = [models.Index(fields=["email", "status"])]
 
 
+class ProjectProgramManager(models.Manager):
+    """The retired storage mode must not be reinterpreted as a project program."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(solution_storage_mode="legacy_project")
+
+
 class PartnerProgram(models.Model):
     """
     PartnerProgram model
@@ -163,6 +170,8 @@ class PartnerProgram(models.Model):
         verbose_name="Конкурсная программа",
         help_text="Если включено, проекты участников подлежат сдаче на проверку",
     )
+    objects = ProjectProgramManager()
+
     solution_storage_mode = models.CharField(
         max_length=20,
         choices=[("legacy_project", "Проект"), ("solution", "Решение")],
@@ -353,7 +362,7 @@ class PartnerProgram(models.Model):
     def clean(self):
         """Проверяет согласованность формата участия и размеров команды."""
         super().clean()
-        self.validate_solution_template_change()
+        self._require_project_storage()
         errors = team_limit_errors(self.legacy_team_min_size, self.legacy_team_max_size)
 
         if self.participation_format == self.PARTICIPATION_FORMAT_INDIVIDUAL_ONLY:
@@ -397,34 +406,25 @@ class PartnerProgram(models.Model):
         if errors:
             raise ValidationError(errors)
 
-    def validate_solution_template_change(self, previous=None):
-        if not self.pk:
-            return
-        if previous is None:
-            previous = type(self).objects.filter(pk=self.pk).first()
-        if previous and previous.solution_template != self.solution_template:
-            from partner_programs.solution_forms import has_answers
-
-            if has_answers(self):
-                raise ValidationError(
-                    {"solution_template": "После появления ответов шаблон нельзя менять."}
-                )
+    def _require_project_storage(self):
+        if (
+            self.solution_storage_mode != "legacy_project"
+            or self.solution_creation_enabled
+            or self.solution_template is not None
+        ):
+            raise ValidationError("Программа с архивным режимом заявок недоступна для изменения.")
 
     def save(self, *args, **kwargs):
-        fields = kwargs.get("update_fields")
-        if self.pk and (fields is None or "solution_template" in fields):
-            with transaction.atomic():
-                previous = (
-                    type(self).objects.select_for_update().filter(pk=self.pk).first()
-                )
-                self.validate_solution_template_change(previous)
-                # Обычный save устаревшей карточки не отменяет операторский откат.
-                # Служебный запуск меняется явным update_fields под program lock.
-                if previous and (
-                    fields is None or "solution_creation_enabled" not in fields
-                ):
-                    self.solution_creation_enabled = previous.solution_creation_enabled
-                return super().save(*args, **kwargs)
+        self._require_project_storage()
+        if self.pk and (
+            self._state.adding or kwargs.get("update_fields") is None
+            or "solution_storage_mode" in kwargs["update_fields"]
+        ):
+            # A stale ModelForm or explicit primary key must not convert an archived row.
+            if type(self)._base_manager.filter(pk=self.pk).exclude(
+                solution_storage_mode="legacy_project"
+            ).exists():
+                raise ValidationError("Архивная программа недоступна для изменения.")
         return super().save(*args, **kwargs)
 
     def allows_participation_mode(self, mode: str) -> bool:
@@ -1571,16 +1571,14 @@ class PartnerProgramProject(models.Model):
             raise ValidationError(
                 {"partner_program": "Копия заявки уже связана с программой."}
             )
-        if changed and PartnerProgram.objects.filter(
-            pk=self.partner_program_id, solution_storage_mode="solution"
-        ).exists():
+        if changed and not PartnerProgram.objects.filter(pk=self.partner_program_id).exists():
             raise ValidationError(
-                {"partner_program": "В этой программе заявка создаётся как решение."}
+                {"partner_program": "Программа недоступна для подачи проекта."}
             )
 
     @transaction.atomic
     def save(self, *args, **kwargs):
-        # Serialize new legacy links with creation and admission of Solution teams.
+        # Serialize new links with admission to the project team.
         if self.partner_program_id:
             PartnerProgram.objects.select_for_update().filter(pk=self.partner_program_id).first()
             self.clean()
@@ -1665,57 +1663,8 @@ class PartnerProgramField(models.Model):
         validate_program_case_configuration(self)
         previous = type(self).objects.filter(pk=self.pk).first() if self.pk else None
         validate_project_field_evolution(previous, self)
-        program = PartnerProgram.objects.filter(pk=self.partner_program_id).first()
-        has_solution_answers = bool(previous and previous.solution_answers.exists())
-        if (
-            program and program.solution_storage_mode == "solution"
-            or has_solution_answers
-        ):
-            if has_solution_answers and previous.partner_program_id != self.partner_program_id:
-                raise ValidationError(
-                    {"partner_program": "Нельзя переносить поле с ответами в другую программу."}
-                )
-            from partner_programs.solution_form_api import FieldWriteSerializer
-            from partner_programs.solution_forms import check_evolution
-            from partner_programs.solution_schema import field_data, validate_definition
-            from partner_programs.solution_schema import VALIDATION_DEFAULTS
-            from partner_programs.solution_errors import SolutionError
-
-            if self.solution_options is not None and not isinstance(
-                self.solution_options, list
-            ):
-                raise ValidationError({"solution_options": "Ожидается список вариантов."})
-            if not isinstance(self.validation, dict) or set(self.validation) - set(
-                VALIDATION_DEFAULTS
-            ):
-                raise ValidationError(
-                    {"validation": "Ожидается объект поддерживаемых ограничений."}
-                )
-            candidate = field_data(self)
-            serializer = FieldWriteSerializer(data=candidate)
-            if not serializer.is_valid():
-                raise ValidationError({"validation": str(serializer.errors)})
-            try:
-                validate_definition(candidate)
-                purpose = candidate["purpose"]
-                if purpose != "other" and program:
-                    others = program.fields.exclude(pk=self.pk)
-                    if purpose == "case":
-                        from django.db.models import Q
-
-                        duplicate = others.filter(
-                            Q(name="case") | Q(purpose=purpose)
-                        ).exists()
-                    else:
-                        duplicate = others.filter(purpose=purpose).exists()
-                    if duplicate:
-                        raise ValidationError(
-                            {"purpose": "Такое назначение уже есть в форме."}
-                        )
-                if previous:
-                    check_evolution(previous, candidate)
-            except SolutionError as error:
-                raise ValidationError(error.payload["detail"]) from error
+        if previous and previous.solution_answers.exists():
+            raise ValidationError("Поле с архивными ответами нельзя изменять.")
 
     def save(self, *args, **kwargs):
         """Serialize definition edits with program field value writes."""

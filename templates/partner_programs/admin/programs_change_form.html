@@ -15,10 +15,7 @@
     {% if program_participants_url %}
         <li><a href="{{ program_participants_url }}">Участники и анкеты</a></li>
     {% endif %}
-    {% if original.solution_storage_mode == "solution" %}
-        <li><a href="{% url 'admin:program_solution_management' original.pk %}">Заявки на основе решений</a></li>
-    {% endif %}
-    {% if program_projects_url and original.solution_storage_mode != "solution" %}
+    {% if program_projects_url %}
         <li><a href="{{ program_projects_url }}">Проекты программы</a></li>
     {% endif %}
     {% if program_project_fields_url %}
@@ -27,9 +24,7 @@
     {% include "partner_programs/admin/program_evaluation_links.html" %}
     {% if program_attention_url %}
         <li><a href="{{ program_attention_url }}">Требует внимания</a></li>
-        {% if original.solution_storage_mode != "solution" %}
-            <li><a href="{{ program_attention_url }}?export=cases">Скачать сводку по кейсам в Excel</a></li>
-        {% endif %}
+        <li><a href="{{ program_attention_url }}?export=cases">Скачать сводку по кейсам в Excel</a></li>
     {% endif %}
     {% if program_certificates_url %}
         <li><a href="{{ program_certificates_url }}">Сертификаты</a></li>

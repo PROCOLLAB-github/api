@@ -102,7 +102,6 @@ jobs:
         env:
           DEBUG: True
           NEXTGEN_SURFACE_ENABLED: True
-          PROGRAM_SOLUTIONS_ENABLED: "True"
 
   build:
     name: Build Image

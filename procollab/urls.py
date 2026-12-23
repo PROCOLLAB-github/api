@@ -3,7 +3,7 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path, re_path
 
-from partner_programs.solution_form_api import SolutionFormTemplatesView
+from partner_programs.project_compat import EmptyInvitationInbox
 from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
 from rest_framework import authentication, permissions
@@ -60,8 +60,7 @@ urlpatterns = [
     # отключены. Для возврата модуля раскомментировать строку ниже.
     # path("events/", include("events.urls", namespace="events")),
     path("programs/", include("partner_programs.urls", namespace="partner_programs")),
-    path("solution-invitations/", include("partner_programs.solution_invitation_urls")),
-    path("solution-form-templates/", SolutionFormTemplatesView.as_view()),
+    path("solution-invitations/", EmptyInvitationInbox.as_view()),
     path("courses/", include("courses.urls", namespace="courses")),
     path("rate-project/", include(("project_rates.urls", "rate_projects"))),
     path("evaluation/", include("project_rates.workspace_urls")),

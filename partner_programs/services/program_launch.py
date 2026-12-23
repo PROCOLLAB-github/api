@@ -10,7 +10,6 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import URLValidator
 from django.db import transaction
-from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.html import strip_tags
@@ -115,15 +114,14 @@ def create_program(user, data):
         raise ValidationError("Укажите название и формат программы.")
     key = data["idempotency_key"]
     fingerprint = hashlib.sha256(json.dumps([name, program_format]).encode()).hexdigest()
-    previous = PartnerProgram.objects.filter(created_by=actor, creation_key=key).first()
+    previous = PartnerProgram._base_manager.filter(created_by=actor, creation_key=key).first()
     if previous:
-        if previous.creation_fingerprint != fingerprint:
+        if previous.solution_storage_mode != "legacy_project" or previous.creation_fingerprint != fingerprint:
             raise WorkspaceConflict(
                 "creation_key_reused", "Этот запрос уже создал другую программу."
             )
         return previous, False
     competitive = program_format in ("case_championship", "hackathon")
-    use_solutions = competitive and settings.PROGRAM_SOLUTIONS_ENABLED
     program = PartnerProgram.objects.create(
         name=name,
         tag=name[:40],
@@ -135,13 +133,10 @@ def create_program(user, data):
         creation_fingerprint=fingerprint,
         program_format=program_format,
         is_competitive=competitive,
-        solution_storage_mode="solution" if use_solutions else "legacy_project",
-        solution_template=program_format if use_solutions else None,
-        solution_creation_enabled=use_solutions,
     )
     program.managers.add(actor)
     template = PROJECT_FIELDS.get(program_format)
-    if template and not use_solutions:
+    if template:
         program.project_sections = dict.fromkeys(("partners", "achievements", "vacancies"), False)
         program.save(update_fields=["project_sections"])
         fields = (("project_description", "Описание проекта", "textarea", False), *template)
@@ -210,7 +205,7 @@ def require_legacy_project_form(program):
     if program.solution_storage_mode == "solution":
         raise WorkspaceConflict(
             "solution_mode",
-            "Настройте кейсы и поля в форме отдельной заявки.",
+            "Для этой программы настройка полей проекта недоступна.",
         )
 
 
@@ -291,32 +286,17 @@ def _date_problem(program):
 
 
 def _launch_cases(program, *, lock=False):
-    if program.solution_storage_mode != "solution":
-        field = get_program_case_field(program, for_update=lock)
-        if not field:
-            return [], False
-        options = field.get_options_list()
-        return options, bool(
-            options
-            and field.field_type == "select"
-            and field.is_required
-            and field.is_visible
-            and field.show_filter
-        )
-
-    fields = program.fields.filter(
-        Q(name=PROGRAM_CASE_FIELD_NAME) | Q(purpose="case")
-    ).order_by("pk")
-    if lock:
-        fields = fields.select_for_update()
-    options = [
-        label
-        for field in fields
-        if field.field_type == "select" and field.is_required
-        for label in field.get_options_list()
-        if isinstance(label, str) and label.strip()
-    ]
-    return options, bool(options)
+    field = get_program_case_field(program, for_update=lock)
+    if not field:
+        return [], False
+    options = field.get_options_list()
+    return options, bool(
+        options
+        and field.field_type == "select"
+        and field.is_required
+        and field.is_visible
+        and field.show_filter
+    )
 
 
 def readiness_data(program, *, lock_cases=False):
@@ -424,17 +404,7 @@ def preview_program(pk, user, request):
             "participant": participant,
         },
     }
-    if program.solution_storage_mode == "solution":
-        from partner_programs.solution_api import context_data
-
-        solution = context_data(program, user, preview_participant=True)
-        participant["application"] = None
-        preview_details.update(
-            solution_action_available=solution["can_create"],
-            solution_action_blocked_reason=solution["blocked_reason"],
-        )
-    else:
-        participant["participant_project"] = None
+    participant["participant_project"] = None
     return {
         **preview_details,
         "solution_storage_mode": program.solution_storage_mode,

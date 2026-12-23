@@ -33,7 +33,7 @@ class StaleDetachPreview(APIException):
 def _project_link(program, link_id, *, lock=False):
     if program.solution_storage_mode == "solution":
         raise StaleDetachPreview(
-            "Управляйте отзывом через реестр заявок этой программы.",
+            "Для этой программы отзыв проекта недоступен.",
             code="solution_mode",
         )
     links = program.program_projects.all()

@@ -177,7 +177,7 @@ def exercise_api(phase, evidence_path, checkout):
     assert connection.vendor == "postgresql"
     modern = phase in {"candidate", "verify"}
     if modern:
-        assert settings.PROGRAM_SOLUTIONS_ENABLED is False
+        assert not getattr(settings, "PROGRAM_SOLUTIONS_ENABLED", False)
 
     if phase == "before":
         manager = create_user(

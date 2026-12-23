@@ -162,13 +162,8 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
         is_user_member = program_user_profile is not None
         can_manage = is_evaluation_manager(request.user, program)
         can_manage_launch = program.launch_managed and can_manage
-        solution_mode = program.solution_storage_mode == "solution"
-        if solution_mode:
-            from partner_programs.services.publishing import publish_program_if_due
-
-            publish_program_if_due(program)
         current_project_application = None
-        if is_user_member and not solution_mode:
+        if is_user_member:
             current_project_application = get_current_project_application(
                 program_id=program.pk,
                 user_id=request.user.pk,
@@ -213,15 +208,6 @@ class PartnerProgramDetail(generics.RetrieveAPIView):
             from partner_programs.published_projects_api import published_projects_available
 
             data["published_projects_available"] = published_projects_available(program)
-        if solution_mode:
-            from partner_programs.solution_api import context_data
-
-            data["solution_storage_mode"] = program.solution_storage_mode
-
-            if request.user.is_authenticated and is_user_member:
-                solution = context_data(program, request.user)
-                data["solution_action_available"] = solution["can_create"]
-                data["solution_action_blocked_reason"] = solution["blocked_reason"]
         data["is_user_expert"] = bool(
             request.user.is_authenticated
             and program.experts.filter(user_id=request.user.pk).exists()

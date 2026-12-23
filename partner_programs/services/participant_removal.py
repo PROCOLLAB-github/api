@@ -38,13 +38,7 @@ class RemovalConflict(APIException):
 
 
 def _managed_legacy_program(program_id, actor):
-    program = managed_program(program_id, actor)
-    if program.solution_storage_mode == "solution":
-        raise RemovalConflict(
-            "Удалите регистрацию через список заявок этой программы.",
-            code="solution_mode",
-        )
-    return program
+    return managed_program(program_id, actor)
 
 
 def registration_ids(ids):

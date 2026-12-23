@@ -1,6 +1,6 @@
 """Read projection of the current expert's actual assignments; no new scoring states."""
 
-from django.db.models import Count, Exists, F, OuterRef, Subquery
+from django.db.models import Count, Exists, F, OuterRef, Q, Subquery
 from django.utils import timezone
 
 from partner_programs.models import PartnerProgramProject
@@ -9,6 +9,8 @@ from partner_programs.services.project_assignment_analytics import (
 )
 from partner_programs.services.project_case_analytics import project_case_links
 from partner_programs.services.case_fields import get_program_case_field
+from partner_programs.services.project_filters import get_filterable_program_fields
+from partner_programs.utils import filter_program_projects_by_field_name
 from project_rates.assignment_progress import completed_assignment_ids
 from project_rates.models import ProjectScore
 from project_rates.program_experts import evaluation_programs
@@ -16,17 +18,15 @@ from project_rates.project_scoring import project_scoring_blocker
 from projects.models import Collaborator
 
 
-def cabinet_projects(user, query, program_ids, *, paginate=True, as_applications=False, project_filters=None):
-    own = (
-        annotated_assignment_queryset()
-        .filter(
-            expert__user=user,
-            partner_program_id__in=program_ids,
-        )
-        .filter(
-            partner_program_id__in=evaluation_programs(user).values("pk"),
-        )
+def cabinet_projects(
+    user, query, program_ids=None, *, as_applications=False, project_filters=None
+):
+    own = annotated_assignment_queryset().filter(
+        expert__user=user,
+        partner_program_id__in=evaluation_programs(user).values("pk"),
     )
+    if program_ids is not None:
+        own = own.filter(partner_program_id__in=program_ids)
     linked = PartnerProgramProject.objects.filter(
         partner_program_id=OuterRef("partner_program_id"),
         project_id=OuterRef("project_id"),
@@ -81,7 +81,20 @@ def cabinet_projects(user, query, program_ids, *, paginate=True, as_applications
         "project__name",
         "pk",
     )
-    assignments = list(selected[offset:end] if paginate else selected)
+    if as_applications:
+        # Preserve the case-insensitive ordering used by the applications endpoint.
+        assignments = sorted(
+            selected,
+            key=lambda row: (
+                row.partner_program.datetime_evaluation_ends is None,
+                row.partner_program.datetime_evaluation_ends,
+                row.partner_program_id,
+                row.project.name.casefold(),
+                row.pk,
+            ),
+        )[offset:end]
+    else:
+        assignments = list(selected[offset:end])
     programs = {a.partner_program_id: a.partner_program for a in assignments}
     cases = {}
     for program in programs.values():
@@ -154,3 +167,24 @@ def cabinet_projects(user, query, program_ids, *, paginate=True, as_applications
         "unavailable": unavailable,
         "results": rows,
     }
+
+
+def cabinet_applications(user, query):
+    filters = query.get("filters")
+    project_filters = None
+    if filters:
+        project_filters = Q(pk__in=[])
+        program = evaluation_programs(user).filter(pk=query["program_id"]).first()
+        if program is not None:
+            fields = get_filterable_program_fields(program).filter(
+                field_type__in=("select", "radio", "checkbox"), name__in=filters
+            )
+            if set(fields.values_list("name", flat=True)) == filters.keys():
+                links = filter_program_projects_by_field_name(program, filters)
+                project_filters = Q(project_id__in=links.values("project_id"))
+    return cabinet_projects(
+        user,
+        query,
+        as_applications=True,
+        project_filters=project_filters,
+    )

@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from partner_programs.models import PartnerProgram
+from partner_programs.permissions import active_programs
 from partner_programs.services.evaluation_access import managed_program
 from project_rates import workspace as service
 from project_rates import workspace_allocation
@@ -285,7 +286,8 @@ class AcceptOwnInvitationView(PrivateView):
             email__iexact=request.user.email,
         )
         get_object_or_404(
-            PartnerProgram.objects.select_for_update(), pk=invitation.partner_program_id
+            active_programs(PartnerProgram.objects.select_for_update()),
+            pk=invitation.partner_program_id,
         )
         invitation = get_object_or_404(
             ExpertInvitation.objects.select_for_update(),
@@ -360,7 +362,7 @@ class PublicInvitationActionView(PublicInvitationView):
             with transaction.atomic():
                 invitation = service.token_invitation(token, allow_accepted=True)
                 get_object_or_404(
-                    PartnerProgram.objects.select_for_update(),
+                    active_programs(PartnerProgram.objects.select_for_update()),
                     pk=invitation.partner_program_id,
                 )
                 invitation = service.token_invitation(

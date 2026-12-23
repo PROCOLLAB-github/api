@@ -89,7 +89,7 @@ def require_can_apply_project_to_program(
     user: User,
 ) -> None:
     if program.solution_storage_mode == "solution":
-        raise ValidationError("Для этой программы подайте отдельную заявку.")
+        raise ValidationError("Подача проектов в эту программу недоступна.")
     if not program.is_project_submission_open():
         raise ValidationError("Срок подачи проектов в программу завершён.")
 

@@ -1,7 +1,9 @@
 # Roadmap: DEV-076, DEV-056
 
 from django.conf import settings
-from django.urls import include, path
+from django.urls import path
+
+from partner_programs.project_compat import ProjectContextView
 
 from news.views import NewsDetail, NewsDetailSetLiked, NewsDetailSetViewed, NewsList
 from partner_programs.applications_views import (
@@ -156,7 +158,7 @@ from project_rates.workspace_views import (
 app_name = "partner_programs"
 
 urlpatterns = [
-    path("", include("partner_programs.solution_urls")),
+    path("<int:pk>/solution-context/", ProjectContextView.as_view()),
     path("capabilities/", ProgramCapabilitiesView.as_view()),
     path(
         "<int:pk>/published-projects/",
