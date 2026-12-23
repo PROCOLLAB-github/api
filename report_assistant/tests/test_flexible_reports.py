@@ -125,6 +125,32 @@ class FlexibleReportTests(TestCase):
         self.assertEqual(dict(answer["report"]["rows"])["Логистика"], 52)
         self.assertEqual(self.ask("Только Логистика", answer)["report"]["total"], 52)
 
+    @patch("report_assistant.provider.ai_enabled", return_value=True)
+    @patch("report_assistant.provider.infer_v2")
+    def test_single_value_share_has_no_grouping(self, infer, enabled):
+        samples = (
+            ("Сколько участников из москвы в процентах и количестве", "москвы"),
+            ("Сколько участников из Москвы и какая это доля?", "Москвы"),
+            ("Сколько участников из Казани и какой это процент?", "Казани"),
+        )
+        for question, value in samples:
+            with self.subTest(question=question):
+                proposal = {
+                    "intent": "report", "metric": "participants", "period": "",
+                    "group_by": [], "measure": "share",
+                    "conditions": [{"field": "city", "operation": "eq", "text": [value]}],
+                }
+                infer.return_value = proposal
+                report = self.ask(question)["report"]
+                expected = (12, 95, 12.6) if value == "Казани" else (76, 95, 80)
+                self.assertEqual((report["total"], report["base_total"], report["share"]), expected)
+                self.assertEqual(report["columns"][0], "Показатель")
+                # The actual rejected proposal from the initial Dev integration.
+                # Never turn an explicit refusal or an added grouping into a query.
+                for extra in ({"intent": "unsupported", "group_by": ["city"]}, {"group_by": ["city"]}):
+                    infer.return_value = {**proposal, **extra}
+                    self.assertEqual(self.ask(question)["reason"], "invalid_plan")
+
     def test_alice_enables_grounded_conceptual_grouping(self):
         query = "Какова у нас география участников в долях?"
         raw = {
