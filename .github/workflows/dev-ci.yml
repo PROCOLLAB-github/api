@@ -441,11 +441,11 @@ jobs:
             $DEV_DEPLOY_SCRIPT"
             node scripts/dev_ci_ssh.cjs
   isolated-assistant:
-    name: Вопросы 83–100 в изолированном Dev
+    name: Вопросы 85–100 в изолированном Dev
     if: >-
       github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' &&
       inputs.operation == 'benchmark_assistant_isolated' &&
-      github.run_number == 675 && github.run_attempt == 1
+      github.run_number == 676 && github.run_attempt == 1
     environment: dev
     runs-on: ubuntu-latest
     timeout-minutes: 24
@@ -470,14 +470,14 @@ jobs:
         shell: bash
         run: |
           set -eu
-          base=d7bf3cba9d746d082ff754563c9a82c32bd300bc
+          base=1415176d1c9e90a3af3f17aa5b8da798d351e4f8
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git diff --name-only "$base" HEAD)" = .github/workflows/dev-ci.yml
           docker build --tag assistant-check:dev .
           docker run --rm --network host -e DJANGO_SETTINGS_MODULE=procollab.settings_ci \
             -e DJANGO_SECRET_KEY=ci-only-not-production-secret \
             assistant-check:dev python manage.py migrate --noinput
-      - name: Проверить вопросы 83–100 с учётом дневной детализации
+      - name: Проверить вопросы 85–100 с учётом дневной детализации
         shell: bash
         env:
           REPORT_AI_API_KEY: ${{ secrets.DEV_REPORT_AI_API_KEY }}
@@ -509,6 +509,8 @@ jobs:
           require(not MonthlySpend.objects.exists())
           require(os.environ["SERVER_LIMIT"] == "10")
           from concurrent.futures import ThreadPoolExecutor
+          from unittest.mock import patch
+          from scripts import benchmark_report_assistant_dev as bench
 
           from django.conf import settings
           from django.db import connections, transaction
@@ -525,27 +527,50 @@ jobs:
           require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
           require(provider._limit() == 20_000_000 and provider.MAX_OUTPUT == 384)
           require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
-          require(all(questions[i - 1][1] is None for i in range(83, 101)))
+          require(all(questions[i - 1][1] is None for i in range(85, 101)))
 
-          # Run 51662618709 issued 82 calls on 24 Dec MSK. Run 51667863598 made
-          # no generation calls. Yandex Billing for the entire Dev folder that day
-          # shows 6.91 RUB gross, including earlier activity. Count 7 RUB against
-          # this test, leaving the server's 10 RUB allocation entirely separate.
-          # The separate server database is never accessed here.
+          # Yandex Billing for the whole Dev folder, December through the first
+          # batch: 7.23 RUB before discounts. Lock 8 RUB. This includes earlier
+          # server usage. The server's separate 10 RUB cap already has 7.365 RUB
+          # used (run 51654623993), leaving 2.635 RUB. Lock 3 RUB for future use.
+          # Lock another 2 RUB for 83-84, including the full uncertain reservation
+          # in run 51672380687. No prior charge or real server ledger is modified.
           month = timezone.now().astimezone(MSK).date().replace(day=1)
           require(month.isoformat() == "2026-12-01")
-          paid = provider._price(52_633, 3_961)
-          require(paid == 6_055_500)
-          day_allowance_used = 7_000_000
-          require(day_allowance_used > paid and day_allowance_used >= 6_910_000)
-          locked = 10_000_000 + (day_allowance_used - paid)
-          require(provider._limit() - locked - paid == 3_000_000)
+          paid = provider._price(52_633 + 656, 3_961 + 41)
+          require(paid == 6_129_300)
+          prior = 8_000_000
+          future_server = 3_000_000
+          second_run = 2_000_000
+          require(prior >= 7_230_000 and 10_000_000 - 7_365_000 <= future_server)
+          require(1_486_200 + 73_800 <= second_run)
+          locked = prior + future_server + second_run - paid
+          require(provider._limit() - locked - paid == 7_000_000)
+
+          # Keep production transport unchanged in every chat request. The
+          # separate diagnostic is called only after the actual HTTP answer.
+          consume_once = bench.consume
+          post = provider.requests.post
+
+          def diagnostic_post(url, **options):
+              require(url == provider.ENDPOINT and options["timeout"] == (3, 12))
+              options["timeout"] = (3, 45)
+              return post(url, **options)
+
+          def observe(index, path, *args):
+              require(85 <= index <= 100 and path in ("chat", "probe"))
+              if path == "chat":
+                  return consume_once(index, path, *args)
+              with patch.object(provider.requests, "post", diagnostic_post):
+                  return consume_once(index, path, *args)
+
+          bench.consume = observe
           ledger = MonthlySpend.objects.create(month=month, spent_microrub=paid, reserved_microrub=locked)
           print("VERIFIED_ISOLATED_DEV_REF=061090dd8835219e2166311ca3dced72a48d590c")
-          emit("START", part=3, spent=paid, reserved=ledger.reserved_microrub, cap=provider._limit())
+          emit("START", part=4, spent=paid, reserved=ledger.reserved_microrub, cap=provider._limit())
           with ThreadPoolExecutor(max_workers=1) as pool:
               try:
-                  for index in range(83, 101):
+                  for index in range(85, 101):
                       with transaction.atomic():
                           prefix = f"tail-{index}"
                           manager = create_user(email=f"{prefix}@example.invalid", password=None, is_active=True)
@@ -560,9 +585,9 @@ jobs:
               finally:
                   pool.submit(connections.close_all).result()
           ledger.refresh_from_db()
-          recorded = ReportAttempt.objects.filter(pk__in=[key(i) for i in range(83, 101)], source="qa").count()
-          emit("END", part=3, recorded=recorded, spent=ledger.spent_microrub, reserved=ledger.reserved_microrub)
-          require(recorded == 18 and ledger.reserved_microrub == locked and ledger.spent_microrub - paid <= 3_000_000)
+          recorded = ReportAttempt.objects.filter(pk__in=[key(i) for i in range(85, 101)], source="qa").count()
+          emit("END", part=4, recorded=recorded, spent=ledger.spent_microrub, reserved=ledger.reserved_microrub)
+          require(recorded == 16 and ledger.reserved_microrub == locked and ledger.spent_microrub - paid <= 7_000_000)
           PY
   solution-acceptance:
     name: Solution acceptance
