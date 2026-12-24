@@ -23,6 +23,7 @@ from partner_programs.services.report_values import CITY_ALIASES, city_name, cit
 
 from .calculations import DAY, MSK, bounds
 from .errors import Clarification
+from .presentation import describe
 
 
 def _registrations(program, start, end, plan, warnings):
@@ -230,7 +231,7 @@ def _summary(title, total, base, subset, group):
     return f"{label} — {total} из {base} ({percent_text(total, base)})"
 
 
-def calculate_v2(program, plan, now, result_id):
+def calculate_v2(program, plan, now, result_id, *, as_file=False):
     validate_plan(plan)
     metric, group = plan["metric"], plan["group_by"]
     definition = METRICS[metric]
@@ -281,4 +282,5 @@ def calculate_v2(program, plan, now, result_id):
             share=percent(total, base_total),
             summary=_summary(definition.title, total, base_total, plan["subset"], group),
         )
+    report.update(describe(report, plan, as_file=as_file))
     return report

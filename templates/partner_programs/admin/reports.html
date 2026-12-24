@@ -22,6 +22,13 @@
     background: #ece5f8; color: #333; padding: 12px; border-radius: 14px 14px 5px 14px; }
   #report-panel .answer { background: var(--body-bg); padding: 12px; border-radius: 14px 14px 14px 5px; }
   #report-panel .answer h2 { margin-top: 0; }
+  #report-panel .attachment { padding: 10px; border: 1px solid var(--border-color); border-radius: 8px; }
+  #report-panel .attachment strong { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+  #report-panel .download { background: var(--darkened-bg); border-radius: 6px; min-height: 40px; }
+  #report-panel .share-value { font-size: 28px; font-weight: bold; margin-bottom: 6px; }
+  #report-panel .track { height: 6px; background: var(--border-color); border-radius: 3px; margin-bottom: 8px; }
+  #report-panel .track span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+  #report-panel .table-wrap { overflow-x: auto; }
   #report-panel details { margin-top: 10px; }
   #report-panel summary { cursor: pointer; font-size: 14px; padding-block: 10px; }
   #report-panel .thread .warning { font-size: 14px; }
@@ -120,35 +127,71 @@
     status.textContent = 'Нет доступа к отчетам программы. Вернитесь к списку программ.';
     panel.querySelectorAll('button,textarea,select').forEach(el => el.disabled = true);
   }
-  function showReport(report, token) {
+  function showReport(report, token, previous) {
     const card = add(thread, 'article', '', 'answer');
-    add(card, 'h2', report.summary || report.title + ' — ' + report.total);
-    add(card, 'p', [report.program, report.period, ...report.filters].join(' · '), 'muted');
-    const warnings = report.warnings ?? report.notes;
+    if (!previous || previous === card.previousElementSibling) context = token;
+    if (previous?.isConnected) previous.replaceWith(card);
+    const grouped = report.columns[0] !== 'Показатель';
+    const mode = report.presentation || (grouped ? 'table' : report.share_requested ? 'share' : 'count');
+    const heading = report.answer_text || report.summary || report.title + ' — ' + report.total;
+    const showShare = mode === 'share' && report.share != null;
+    add(card, 'h2', showShare ? report.share_label || report.title : heading);
+    if (showShare) {
+      add(card, 'div', report.share.toLocaleString('ru-RU', {maximumFractionDigits: 1}) + ' %', 'share-value');
+      const track = add(card, 'div', '', 'track');
+      track.setAttribute('aria-hidden', 'true');
+      add(track, 'span').style.width = Math.max(0, Math.min(100, report.share)) + '%';
+      if (report.count_label) add(card, 'p', report.count_label);
+      else if (report.base_total != null) add(card, 'p', report.total + ' из ' + report.base_total);
+    }
+    const warnings = new Set(report.warnings ?? report.notes ?? []);
     warnings.forEach(note => add(card, 'p', note, 'warning'));
     function row(parent, data, tag) {
       const line = add(parent, 'tr');
       data.forEach(value => add(line, tag, value));
     }
-    if (report.rows.length && report.columns[0] !== 'Показатель') {
-      const table = add(card, 'table');
+    if (mode === 'table' && report.rows.length) {
+      const wrapper = add(card, 'div', '', 'table-wrap');
+      wrapper.tabIndex = 0;
+      const table = add(wrapper, 'table');
       table.setAttribute('aria-label', report.title);
       row(add(table, 'thead'), report.columns, 'th');
       const body = add(table, 'tbody');
       report.rows.forEach(data => row(body, data, 'td'));
-    } else if (!report.rows.length && !warnings.length) {
+    } else if (mode === 'table' && !warnings.size) {
       add(card, 'p', 'За выбранный период данных нет.');
     }
-    const actions = add(card, 'div', '', 'actions');
-    button(actions, 'Скачать Excel', () => perform({excel: report.id, context: token}), 'primary');
-    button(actions, 'Обновить', () => send({refresh: true, context: token}));
+    const actions = add(card, 'div', '', mode === 'file' ? 'actions attachment' : 'actions');
+    const filename = report.file_name || 'Отчет.xlsx';
+    if (mode === 'file') add(actions, 'strong', filename);
+    const refresh = () => send({refresh: true, context: token}, card);
+    add(card, 'p', report.period, 'muted');
     const details = add(card, 'details');
     add(details, 'summary', 'Как посчитано');
-    if (report.base_total != null) {
-      add(details, 'p', 'Основание доли · ' + (report.base_label || 'Всего') + ' — ' + report.base_total, 'muted');
+    const conditions = new Set([report.program, ...(report.filters || []), ...(report.notes || [])]);
+    if (report.share != null && !grouped) {
+      const percent = report.share.toLocaleString('ru-RU', {maximumFractionDigits: 1});
+      add(details, 'p', report.total + ' / ' + report.base_total + ' × 100 % = ' + percent + ' %');
     }
-    add(details, 'p', 'Сформировано ' + report.generated_at, 'muted');
-    report.notes.filter(note => !warnings.includes(note)).forEach(note => add(details, 'p', note, 'muted'));
+    if (report.base_total != null) {
+      conditions.add('Основание доли · ' + (report.base_label || 'Всего') + ' — ' + report.base_total);
+    }
+    conditions.forEach(note => {
+      if (note && !warnings.has(note)) add(details, 'p', note, 'muted');
+    });
+    if (report.generated_at) add(details, 'p', 'Сформировано ' + report.generated_at, 'muted');
+    button(details, 'Пересчитать', refresh);
+    function expire() {
+      if (!card.isConnected || card.classList.contains('expired')) return;
+      card.classList.add('expired');
+      actions.replaceChildren();
+      add(actions, 'span', 'Срок действия файла истек.');
+      button(actions, 'Пересчитать отчет', refresh);
+      details.querySelector('button').remove();
+    }
+    button(actions, 'Скачать Excel', () => perform({excel: report.id, context: token}, card, filename, expire), 'download');
+    const lifetime = Date.parse(report.expires_at) - Date.now();
+    if (Number.isFinite(lifetime)) setTimeout(expire, Math.max(0, lifetime));
     requestAnimationFrame(() => {
       if (!actions.isConnected || denied) return;
       fetch(page, {method: 'POST', headers: {'Content-Type': 'application/json',
@@ -156,7 +199,7 @@
       }).then(res => { if (res.redirected || [401, 403, 404].includes(res.status)) revoke(); }).catch(() => {});
     });
   }
-  function send(data) {
+  function send(data, card) {
     if (busy || denied) return;
     thread.querySelector('.examples')?.remove();
     thread.querySelector(':scope > h2')?.remove();
@@ -165,9 +208,9 @@
       add(thread, 'p', data.message, 'mine');
       if (!data.context) setDraft('');
     }
-    perform({context, ...data, request_id: crypto.randomUUID()});
+    perform({context, ...data, request_id: crypto.randomUUID()}, card);
   }
-  async function perform(data) {
+  async function perform(data, target, filename, expire) {
     if (busy || denied) return;
     busy = true; status.textContent = data.excel ? 'Готовим файл…' : 'Обрабатываем запрос…';
     panel.querySelectorAll('button,select,textarea').forEach(el => el.disabled = true);
@@ -180,22 +223,22 @@
         const problem = await response.json();
         status.textContent = problem.detail || 'Не удалось получить отчет.';
         if (response.status === 410) {
-          button(status, 'Обновить', () => send({refresh: true, context: data.context}));
+          if (expire) expire();
         } else if (response.status >= 500 || response.status === 409) {
-          button(status, 'Повторить', () => perform({...data, retry: true, request_id: crypto.randomUUID()}));
+          button(status, 'Повторить', () => perform({...data, retry: true, request_id: crypto.randomUUID()}, target, filename, expire));
         }
         return;
       }
       status.replaceChildren();
       if (data.excel) {
         const link = document.createElement('a');
-        link.href = URL.createObjectURL(await response.blob()); link.download = 'Отчет.xlsx';
+        link.href = URL.createObjectURL(await response.blob()); link.download = filename;
         link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000);
       } else {
         const result = await response.json();
         if (denied) return;
-        context = result.context;
-        if (result.report) showReport(result.report, context);
+        if (!target || !result.report) context = result.context;
+        if (result.report) showReport(result.report, result.context, target);
         else add(thread, 'p', result.message, 'answer');
         if (result.kind === 'clarify' && result.choices?.length) {
           const choices = add(thread, 'div', '', 'actions choices');
@@ -205,13 +248,13 @@
     } catch {
       if (denied) return;
       status.textContent = 'Не удалось подключиться. ';
-      button(status, 'Повторить', () => perform(data));
+      button(status, 'Повторить', () => perform(data, target, filename, expire));
     } finally {
       busy = false;
       if (!denied) {
         panel.querySelectorAll('button,select,textarea').forEach(el => el.disabled = false);
         if (!data.excel) {
-          const card = thread.lastElementChild;
+          const card = target?.isConnected ? target : thread.lastElementChild;
           thread.scrollTop = card?.tagName === 'ARTICLE'
             ? thread.scrollTop + card.getBoundingClientRect().top - thread.getBoundingClientRect().top - 12
             : thread.scrollHeight;
