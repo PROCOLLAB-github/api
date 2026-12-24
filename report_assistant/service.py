@@ -1,6 +1,6 @@
 """The site and admin share all authorization, parsing, calculation and downloads."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from time import monotonic
 from uuid import UUID, uuid4, uuid5, NAMESPACE_URL
@@ -14,6 +14,7 @@ from partner_programs.models import PartnerProgram
 from partner_programs.permissions import active_programs
 from partner_programs.services import report_parser_v2
 from partner_programs.services.report_catalog import new_plan
+from partner_programs.services.report_output import split_output
 from partner_programs.services.report_parser import parse_message
 
 from . import provider
@@ -26,7 +27,7 @@ from .models import ReportAttempt, ReportResult
 RESULT_TTL = timedelta(minutes=30)
 CONTEXT_TTL = 12 * 3600
 SALT = "report-assistant.context.v1"
-EXPIRED = "Срок действия отчета истек. Обновите отчет, чтобы скачать новый файл."
+EXPIRED = "Срок скачивания истек. Пересчитайте отчет, чтобы получить новый файл."
 DENIED = "Нет доступа к отчетам этой программы."
 
 
@@ -103,7 +104,7 @@ def _validate(payload):
     if not isinstance(message, str) or len(message) > 600 or "\x00" in message:
         raise ReportError("Напишите запрос длиной до 600 символов.")
     if bool(message.strip()) == bool(payload.get("refresh")):
-        raise ReportError("Введите запрос или выберите обновление отчета.")
+        raise ReportError("Введите запрос или выберите пересчет отчета.")
     return message.strip()
 
 
@@ -176,13 +177,34 @@ def _upgrade(state):
 
 def _answer_v2(user, program, payload, ctx, now, attempt, message):
     previous = _upgrade(ctx["state"])
-    if payload.get("refresh"):
+    message, as_file = split_output(message)
+    refresh = payload.get("refresh")
+    if refresh:
+        as_file = ctx.get("as_file", False)
+    file_only = as_file and not message and not refresh
+    if refresh or file_only:
+        if file_only and ctx.get("pending"):
+            pending = ctx["pending"]
+            pending["as_file"] = True
+            return {
+                "kind": "clarify", "message": "Сначала уточните условия отчета.",
+                "choices": [item[0] for item in pending["options"]], "slot": pending["slot"],
+                "context": signing.dumps(ctx, salt=SALT, compress=True),
+            }
         if not ctx["ready"]:
+            if file_only:
+                return {
+                    "kind": "clarify", "message": "Что выгрузить в Excel?", "context": None,
+                    "choices": ["Выгрузи участников", "Выгрузи регистрации"] + (
+                        ["Выгрузи сданные решения"] if program.is_competitive else []
+                    ),
+                }
             raise ReportError("Сначала сформируйте отчет.")
         parsed = {"kind": "report", "plan": previous, "pending": None, "message": "", "choices": []}
     else:
         options = {
             "today": now.date(), "years": _years(program, now), "competitive": program.is_competitive,
+            "as_file": as_file,
         }
         infer = partial(provider.infer_v2, attempt) if provider.ai_enabled() else None
         try:
@@ -199,6 +221,7 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
             if parsed["kind"] == "unsupported":
                 raise
     plan, pending = parsed.pop("plan"), parsed.pop("pending")
+    as_file = parsed.pop("as_file", as_file)
     attempt.metric = _metric(plan or (pending or {}).get("plan") or previous)
     if parsed["kind"] == "report":
         program = require_program(user, program.pk)
@@ -207,9 +230,15 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                           reason="no_submissions")
         else:
             try:
-                parsed["report"] = calculate_v2(program, plan, timezone.now(), attempt.pk)
+                if file_only and ctx.get("result_id"):
+                    # "Теперь в Excel" refers to exactly the figures already shown.
+                    # Keep both the original timestamp and the original expiry.
+                    snapshot = _get_snapshot(user, program, ctx["result_id"])
+                    parsed["report"] = dict(snapshot.response["report"], presentation="file", id=str(attempt.pk))
+                else:
+                    parsed["report"] = calculate_v2(program, plan, timezone.now(), attempt.pk, as_file=as_file)
                 parsed["message"] = "Отчет готов."
-                ctx.update(state=plan, ready=True, pending=None)
+                ctx.update(state=plan, ready=True, pending=None, as_file=as_file, result_id=str(attempt.pk))
             except Clarification as clarification:
                 if clarification.slot:
                     parsed = report_parser_v2.value_clarification(plan, clarification)
@@ -218,6 +247,8 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                 else:
                     parsed.update(kind="clarify", message=str(clarification), choices=clarification.choices)
     if parsed["kind"] == "clarify":
+        if pending and as_file:
+            pending["as_file"] = True
         ctx["pending"] = pending
     require_program(user, program.pk)
     parsed["context"] = signing.dumps(ctx, salt=SALT, compress=True) if ctx["state"] or ctx.get("pending") else None
@@ -293,11 +324,17 @@ def ask(user, pk, payload, source):
     with transaction.atomic():
         attempt.kind = response["kind"]
         attempt.save()
+        expires_at = timezone.now() + RESULT_TTL
+        if "report" in response:
+            report = response["report"]
+            if report.get("expires_at"):
+                expires_at = datetime.fromisoformat(report["expires_at"])
+            report["expires_at"] = expires_at.isoformat()
         ReportResult.objects.create(
             attempt=attempt,
             manager=user,
             program=program,
-            expires_at=timezone.now() + RESULT_TTL,
+            expires_at=expires_at,
             response=response,
         )
     ReportResult.objects.filter(expires_at__lt=now - timedelta(hours=1)).delete()

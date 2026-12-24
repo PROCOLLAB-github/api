@@ -122,7 +122,7 @@ UNAVAILABLE = re.compile(
     r"сравни\w*|топ|первые\s+\d+|между\s+период\w*)\b"
 )
 ASK = re.compile(
-    r"\b(?:сколько|количество|количеств[аеом]|в\s+штуках|число|"
+    r"\b(?:сколько|количеств(?:[аеоу]|ом)|в\s+штуках|число|"
     r"покаж\w*|посчита\w*|сосчита\w*|вывед\w*|разбей|разбивк\w*|сгруппируй|"
     r"статистик\w*|динамик\w*|график|процент\w*|дол[яюеи]\w*)\b|%"
 )
@@ -297,9 +297,12 @@ def _literals(observation, metric, previous):
             value = message[first:last].strip('«»"“”')
             if key(value) in masked or FILLER.fullmatch(key(value)) or ASK.fullmatch(key(value)):
                 continue
-            if field == "city" and key(message[match.start():first]).strip() in {"без", "только"} and not previous:
+            introducer = key(message[match.start():first])
+            if field == "city" and introducer in {"без", "только"} and not previous:
                 continue
             observation.add(field, "eq", city_name(value) if field == "city" else value, first, last)
+            if field == "original_case" and introducer in {"по кейсу", "по исходному кейсу", "кейсу"}:
+                observation.remove(match.start(), first)
 
 
 def _consolidate(observation):
@@ -521,7 +524,7 @@ def _next_question(plan, questions, competitive):
     return _pending(slot, plan, prompt, options, remaining=remaining)
 
 
-def parse_message(message, previous, pending, *, today, years, competitive, infer=None):
+def parse_message(message, previous, pending, *, today, years, competitive, infer=None, as_file=False):
     message = message.strip()
     if not 1 <= len(message) <= LIMIT:
         return unsupported()
@@ -535,7 +538,10 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
         return unsupported("unavailable")
     chosen = _choose(message, pending)
     if chosen:
-        return _next_question(chosen, pending.get("remaining"), competitive)
+        answer = _next_question(chosen, pending.get("remaining"), competitive)
+        if pending.get("as_file"):
+            answer["as_file"] = True
+        return answer
     if re.match(r"^новый\s+запрос\b", plain):
         previous = {}
     try:
@@ -554,7 +560,7 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
             selected["start"], selected["end"] = next(iter(options.values()))
         return _pending("metric", selected, "Выберите один показатель для отчета.", choices)
     metric = next(iter(metrics), previous.get("metric"))
-    if not metric or not (previous or ASK.search(plain) or (metrics and groups)):
+    if not metric or not (as_file or previous or ASK.search(plain) or (metrics and groups)):
         return unsupported()
     needs_model = _unread(obs)
     if needs_model:

@@ -32,6 +32,73 @@ class FlexibleReportTests(TestCase):
             "message": message, "context": prior and prior["context"],
         }, "web")
 
+    def test_presentation_follows_question_and_grouping(self):
+        count = self.ask("Сколько участников из Москвы?")["report"]
+        self.assertEqual((count["presentation"], count["answer_text"]), ("count", "Из Москвы — 76 участников."))
+        share = self.ask("Какая доля участников из Казани?")["report"]
+        self.assertEqual((share["presentation"], share["share_label"]), ("share", "Казань"))
+        self.assertEqual(share["count_label"], "12 из 95 участников")
+        self.assertIn("12,6 %", share["answer_text"])
+        for request in ("Участники по городам", "Доля участников по городам в процентах"):
+            grouped = self.ask(request)["report"]
+            self.assertEqual(grouped["presentation"], "table")
+            self.assertEqual(grouped["file_name"], "Участники по городам.xlsx")
+
+    def test_file_requests_keep_aggregate_and_resolve_clarifications(self):
+        for question in (
+            "Выгрузи участников из Москвы в Excel", "Сделай Excel с количеством участников из Москвы",
+            "Сформируй отчет по участникам из Москвы в экселе", "Участники из Москвы в файл",
+        ):
+            with self.subTest(question=question):
+                report = self.ask(question)["report"]
+                self.assertEqual((report["presentation"], report["total"]), ("file", 76))
+                self.assertEqual(report["file_name"], "Участники из Москвы.xlsx")
+                self.assertEqual(report["columns"], ["Показатель", "Количество"])
+        no_report = self.ask("Скачать Excel")
+        self.assertEqual(no_report["kind"], "clarify")
+        self.assertEqual(self.ask(no_report["choices"][0], no_report)["report"]["presentation"], "file")
+        pending = self.ask("Выгрузи долю участников из Москвы без команды")
+        self.assertEqual(pending["slot"], "share_base")
+        chosen = self.ask("Все без команды", pending)
+        report = chosen["report"]
+        self.assertEqual((report["presentation"], report["count_label"]), ("file", "15 из 34 участников"))
+        self.assertEqual(self.ask("А от всех участников программы?", chosen)["report"]["presentation"], "share")
+        self.assertEqual(self.ask("Сколько регистраций?", pending)["report"]["presentation"], "count")
+
+    @patch("report_assistant.provider.ai_enabled", return_value=True)
+    @patch("report_assistant.provider.infer_v2")
+    def test_file_continuation_reuses_snapshot_until_explicit_refresh(self, infer, enabled):
+        prior = self.ask("Участники по городам")
+        create_program_member(self.program)
+        attached = self.ask("А можно это в Excel?", prior)
+        self.assertEqual(attached["report"]["presentation"], "file")
+        for field in ("rows", "total", "generated_at", "expires_at"):
+            self.assertEqual(attached["report"][field], prior["report"][field])
+        response = service.download(self.manager, self.program.pk, attached["report"]["id"], "admin")
+        self.assertEqual(load_workbook(BytesIO(response.content)).active["B7"].value, 76)
+        refreshed = service.ask(
+            self.manager, self.program.pk, {"context": attached["context"], "refresh": True}, "admin",
+        )["report"]
+        self.assertEqual((refreshed["presentation"], refreshed["total"]), ("file", 96))
+        infer.assert_not_called()
+
+    def test_file_output_cannot_broaden_report_scope(self):
+        prior = self.ask("Сколько участников?")
+        with patch("report_assistant.service.calculate_v2") as calculate:
+            for question in (
+                "Выгрузи список участников", "Выгрузи участников с телефонами в файл",
+                "Выгрузи участников другой программы", "Выгрузи всех участников программы № 39 в Excel",
+                "Выгрузи ФИО в Excel", "Сделай Excel с участниками старше 18 лет",
+                "Не выгружай участников", "Напиши калькулятор на Python и выгрузи участников",
+                "А теперь в Excel с email", "Сколько участников из Москвы и выгрузи их контакты",
+            ):
+                with self.subTest(question=question):
+                    self.assertEqual(self.ask(question, prior)["kind"], "unsupported")
+            calculate.assert_not_called()
+        named = self.ask("Сколько решений по кейсу «Excel»?")
+        self.assertEqual(named["kind"], "clarify")
+        self.assertEqual(named["slot"], "original_case")
+
     def test_short_queries_retain_explicit_scope_and_distinguish_base(self):
         grouped = self.ask("Участники по городам")["report"]
         self.assertEqual(grouped["columns"], ["Город", "Количество"])

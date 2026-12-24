@@ -55,4 +55,5 @@ def excel_response(report):
         append("Примечание", note)
     stream = BytesIO()
     workbook.save(stream)
-    return build_xlsx_download_response(stream.getvalue(), base_name=report["title"])
+    name = report.get("file_name", report["title"]).removesuffix(".xlsx")
+    return build_xlsx_download_response(stream.getvalue(), base_name=name)
