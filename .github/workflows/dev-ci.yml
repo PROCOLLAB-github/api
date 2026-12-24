@@ -441,11 +441,11 @@ jobs:
             $DEV_DEPLOY_SCRIPT"
             node scripts/dev_ci_ssh.cjs
   isolated-assistant:
-    name: Однократная проверка помощника в изолированном Dev
+    name: Вопросы 83–100 в изолированном Dev
     if: >-
       github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' &&
       inputs.operation == 'benchmark_assistant_isolated' &&
-      github.run_number == 673 && github.run_attempt == 1
+      github.run_number == 674 && github.run_attempt == 1
     environment: dev
     runs-on: ubuntu-latest
     timeout-minutes: 24
@@ -470,14 +470,14 @@ jobs:
         shell: bash
         run: |
           set -eu
-          base=061090dd8835219e2166311ca3dced72a48d590c
+          base=ef953f78054132834206cb51abe7073cb9238b92
           test "$(git rev-parse HEAD^)" = "$base"
           test "$(git diff --name-only "$base" HEAD)" = .github/workflows/dev-ci.yml
           docker build --tag assistant-check:dev .
           docker run --rm --network host -e DJANGO_SETTINGS_MODULE=procollab.settings_ci \
             -e DJANGO_SECRET_KEY=ci-only-not-production-secret \
             assistant-check:dev python manage.py migrate --noinput
-      - name: Проверить ответы на 100 вымышленных вопросов
+      - name: Сверить резерв и проверить вопросы 83–100
         shell: bash
         env:
           REPORT_AI_API_KEY: ${{ secrets.DEV_REPORT_AI_API_KEY }}
@@ -501,23 +501,96 @@ jobs:
           from django.utils import timezone
           from report_assistant.calculations import MSK
           from report_assistant.models import MonthlySpend
-          from scripts.benchmark_report_assistant_dev import evaluate_batch, require
+          from scripts.benchmark_report_assistant_dev import require
 
           require(connection.vendor == "postgresql")
           require(connection.settings_dict["HOST"] == "127.0.0.1")
           require(connection.settings_dict["NAME"] == "procollab_ci")
           require(not MonthlySpend.objects.exists())
           require(os.environ["SERVER_LIMIT"] == "10")
-          # The deployed server keeps its full 10 RUB allocation, including previous charges.
-          # Lock that amount in this disposable database as a reserve for the entire run.
+          import json
+          from concurrent.futures import ThreadPoolExecutor
+
+          import requests
+          from django.conf import settings
+          from django.db import connections, transaction
+          from rest_framework.test import APIClient
+
+          from partner_programs.models import PartnerProgram
+          from partner_programs.services import report_parser_v2
+          from partner_programs.tests.helpers import create_user
+          from report_assistant import provider
+          from report_assistant.models import ReportAttempt
+          from report_assistant.tests.fixtures import control_program
+          from scripts.benchmark_report_assistant_dev import corpus, emit, evaluate, key
+
+          questions = corpus()
+          require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
+          require(provider._limit() == 20_000_000 and provider.MAX_OUTPUT == 384)
+          require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
+          require(all(questions[i - 1][1] is None for i in [72, 74, 81, 82, *range(83, 101)]))
+
+          # The first run ended before the provider call for 83. For the two timeouts,
+          # verify the original input with Yandex Tokenizer (no completion endpoint).
+          # Compare to two matching usage receipts and allow extra room for framing.
+          def token_count(index):
+              question = questions[index - 1][0]
+              body = {
+                  "modelUri": f"gpt://{settings.REPORT_AI_FOLDER_ID}/aliceai-llm-flash",
+                  "completionOptions": {"stream": False, "temperature": 0, "maxTokens": "384"},
+                  "messages": [
+                      {"role": "system", "text": report_parser_v2.PROMPT},
+                      {"role": "user", "text": json.dumps({"message": question, "previous": {}}, ensure_ascii=False)},
+                  ],
+                  "jsonSchema": {"schema": report_parser_v2.JSON_SCHEMA},
+              }
+              response = requests.post(
+                  "https://ai.api.cloud.yandex.net/foundationModels/v1/tokenizeCompletion",
+                  json=body, timeout=(5, 25), allow_redirects=False,
+                  headers={"Authorization": "Api-Key " + settings.REPORT_AI_API_KEY,
+                           "x-folder-id": settings.REPORT_AI_FOLDER_ID, "x-data-logging-enabled": "false"},
+              )
+              require(response.status_code == 200)
+              tokens = response.json()["tokens"]
+              require(isinstance(tokens, list) and 0 < len(tokens) <= 1184)
+              print("TOKEN_COUNT", index, len(tokens))
+              return len(tokens)
+
+          for number, actual in ((72, 654), (81, 655)):
+              require(abs(token_count(number) - actual) <= 128)
+          for number in (74, 82):
+              require(provider._price(token_count(number) + 2048, provider.MAX_OUTPUT) <= 400_000)
+
+          # The original run's 80 receipts total 52,633 input and 3,961 output tokens.
+          # Keep the entire server allocation and 0.40 RUB per timeout locked. The
+          # actual timeout charges remain unknown. No pre-existing ledger is changed.
           month = timezone.now().astimezone(MSK).date().replace(day=1)
           require(month.isoformat() == "2026-12-01")
-          ledger = MonthlySpend.objects.create(month=month, reserved_microrub=10_000_000)
+          paid = provider._price(52_633, 3_961)
+          require(paid == 6_055_500)
+          ledger = MonthlySpend.objects.create(month=month, spent_microrub=paid, reserved_microrub=10_800_000)
           print("VERIFIED_ISOLATED_DEV_REF=061090dd8835219e2166311ca3dced72a48d590c")
-          for part in (1, 2):
-              evaluate_batch(part)
-              ledger.refresh_from_db()
-              require(ledger.reserved_microrub == 10_000_000 and ledger.spent_microrub <= 10_000_000)
+          emit("START", part=3, spent=paid, reserved=ledger.reserved_microrub, cap=provider._limit())
+          with ThreadPoolExecutor(max_workers=1) as pool:
+              try:
+                  for index in range(83, 101):
+                      with transaction.atomic():
+                          prefix = f"tail-{index}"
+                          manager = create_user(email=f"{prefix}@example.invalid", password=None, is_active=True)
+                          program, _ = control_program(prefix=prefix)
+                          program.managers.add(manager)
+                          client = APIClient()
+                          client.force_authenticate(manager)
+                          evaluate(client, f"/programs/{program.pk}/report-assistant/",
+                                   [(index, questions[index - 1])], pool, provider.infer_v2)
+                          transaction.set_rollback(True)
+                      require(not PartnerProgram.objects.filter(pk=program.pk).exists())
+              finally:
+                  pool.submit(connections.close_all).result()
+          ledger.refresh_from_db()
+          recorded = ReportAttempt.objects.filter(pk__in=[key(i) for i in range(83, 101)], source="qa").count()
+          emit("END", part=3, recorded=recorded, spent=ledger.spent_microrub, reserved=ledger.reserved_microrub)
+          require(recorded == 18 and ledger.reserved_microrub == 10_800_000 and ledger.spent_microrub <= 9_200_000)
           PY
   solution-acceptance:
     name: Solution acceptance
