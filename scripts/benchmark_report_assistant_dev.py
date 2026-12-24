@@ -1,0 +1,262 @@
+"""Manual, one-time Dev evaluation on synthetic data. Only the provider ledger survives."""
+
+import json
+import os
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import monotonic
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+
+def emit(kind, **values):
+    # Only bounded evaluation fields. Never print HTTP payloads, signed contexts or headers.
+    record = json.dumps(values, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    sys.stdout.write(f"REPORT_EVAL_{kind} {record}\n")
+    sys.stdout.flush()
+
+
+def require(condition):
+    if not condition:
+        raise RuntimeError("Report evaluation guard failed")
+
+
+def corpus():
+    path = Path("scripts/report_questions_dev.json")
+    questions = json.loads(path.read_text(encoding="utf-8"))
+    require(len(questions) == 100 and len({row[0].strip().casefold() for row in questions}) == 100)
+    for i, (text, previous) in enumerate(questions, 1):
+        require((previous is None or 0 < previous == i - 1) and 0 < len(text) <= 400)
+    return questions
+
+
+def key(index):
+    return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-24/{index}")
+
+
+def proposal(data, question):
+    """Keep structured labels and verbatim evidence only, even on a bad model response."""
+    from partner_programs.services.report_parser_v2 import MODEL_CONDITION, MODEL_FIELDS
+
+    def choice(value, options):
+        return value if value in options else "?"
+
+    def quote(value):
+        return value if isinstance(value, str) and value in question else "?"
+
+    if not isinstance(data, dict):
+        return {"invalid": True}
+    result = {
+        k: choice(data.get(k), MODEL_FIELDS[k]["enum"]) for k in ("intent", "metric", "measure")
+    }
+    groups = data.get("group_by")
+    conditions = data.get("conditions")
+    result["period"] = quote(data.get("period"))
+    result["group_by"] = [
+        choice(item, MODEL_FIELDS["group_by"]["items"]["enum"]) for item in groups[:4]
+    ] if isinstance(groups, list) else None
+    result["conditions"] = [
+        [
+            choice(item.get("field"), MODEL_CONDITION["field"]["enum"]),
+            choice(item.get("operation"), MODEL_CONDITION["operation"]["enum"]),
+            [quote(word) for word in item["text"][:8]],
+        ] for item in conditions[:6]
+        if isinstance(item, dict) and isinstance(item.get("text"), list)
+    ] if isinstance(conditions, list) else None
+    return result
+
+
+def consume(index, path, infer, message, previous, trace):
+    """Use a separate autocommit connection for charges, outside the fixture rollback."""
+    from django.db import connection
+    from report_assistant import provider
+    from report_assistant.errors import InvalidProposal, ReportError
+    from report_assistant.models import ReportAttempt
+
+    require(connection.get_autocommit() and provider.ai_enabled())
+    cap = provider._limit()
+    require(cap is not None and 0 < cap <= 20_000_000)
+    meter, created = ReportAttempt.objects.get_or_create(
+        id=key(index), defaults={"kind": "qa", "source": "qa", "scenario": key(0)},
+    )
+    require(created)
+    trace["path"] = path
+    started = monotonic()
+    try:
+        raw = infer(meter, message, previous)
+        trace["proposal"] = proposal(raw, message)
+        return raw
+    except ReportError as error:
+        trace["failure"] = error.status
+        raise
+    except InvalidProposal:
+        trace["failure"] = "schema"
+        raise
+    finally:
+        meter.elapsed_ms = int((monotonic() - started) * 1000)
+        meter.save()
+        trace.update(
+            input=meter.input_tokens, output=meter.output_tokens, cost=meter.cost_microrub,
+            uncertain=meter.cost_uncertain, model_ms=meter.elapsed_ms,
+        )
+
+
+def state(context):
+    from django.core import signing
+    from report_assistant.service import SALT
+
+    return signing.loads(context, salt=SALT).get("state", {}) if context else {}
+
+
+def actual(data, code):
+    result = {"http": code, "kind": data.get("kind", "error")}
+    for name in ("reason", "slot", "choices"):
+        if data.get(name):
+            result[name] = data[name]
+    if data.get("report"):
+        report = data["report"]
+        plan = state(data["context"])
+        result.update({k: plan[k] for k in ("metric", "group_by", "filters", "subset", "start", "end")})
+        result.update({k: report[k] for k in ("total", "share", "base_total", "presentation")})
+        if plan["group_by"]:
+            result["num_rows"] = len(report["rows"])
+            result["groups"] = [row for row in report["rows"] if row[1] or plan["group_by"] != "day"][:10]
+    return result
+
+
+def check_excel(client, path, report, options):
+    from io import BytesIO
+    from math import isclose
+    from openpyxl import load_workbook
+
+    response = client.get(path + report["id"] + "/excel/", **options)
+    if response.status_code != 200:
+        return False
+    book = load_workbook(BytesIO(response.content), read_only=True)
+    try:
+        rows = list(book.active.values)
+        start = 7 if report["share_requested"] else 6
+        last = start + len(report["rows"])
+        if rows[last][:2] != ("Итого", report["total"]):
+            return False
+        if [list(r[:2]) for r in rows[start:last]] != [r[:2] for r in report["rows"]]:
+            return False
+        base = report.get("base_total")
+        return not report["share_requested"] or all(
+            isclose(r[2], r[1] / base) if base else r[2] is None for r in rows[start:last + 1]
+        )
+    finally:
+        book.close()
+
+
+def evaluate(client, url, rows, pool, infer):
+    from report_assistant import provider
+    from report_assistant.errors import InvalidProposal, ReportError
+
+    context = None
+    options = {"secure": True, "HTTP_HOST": "dev.procollab.ru"}
+    for index, (question, previous) in rows:
+        prior = state(context)
+        trace = {}
+
+        def traced(attempt, message, previous_plan):
+            # Service calls the original provider with its normalized message and state.
+            # No replacement answer, retry or change to the model prompt.
+            require(not trace)
+            return pool.submit(consume, index, "chat", infer, message, previous_plan, trace).result()
+
+        started = monotonic()
+        provider.infer_v2 = traced
+        try:
+            response = client.post(url, {"message": question, "context": context}, format="json", **options)
+        finally:
+            provider.infer_v2 = infer
+        elapsed = int((monotonic() - started) * 1000)
+        data = response.data
+        answer = actual(data, response.status_code)
+        if data.get("report"):
+            answer["excel"] = check_excel(client, url, data["report"], options)
+        if not trace:
+            # Separately observe the model for fixed, reviewed, synthetic questions
+            # handled locally. Never feed this result into the product or the next turn.
+            try:
+                pool.submit(consume, index, "probe", infer, question, prior, trace).result()
+            except (ReportError, InvalidProposal):
+                pass
+        emit("ROW", id=index, prev=previous, ms=elapsed, answer=answer, ai=trace)
+        if trace.get("failure") == 429:
+            raise RuntimeError("Dev allowance exhausted")
+        context = data.get("context")
+
+
+def evaluate_batch(part):
+    from django.conf import settings
+    from django.db import connections, transaction
+    from django.utils import timezone
+    from rest_framework.test import APIClient
+
+    from partner_programs.models import PartnerProgram
+    from partner_programs.tests.helpers import create_user
+    from report_assistant import provider
+    from report_assistant.calculations import MSK
+    from report_assistant.models import MonthlySpend, ReportAttempt
+    from report_assistant.tests.fixtures import control_program
+
+    require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
+    require(provider._limit() == 20_000_000)
+    require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
+    questions = corpus()
+    require(part in (1, 2) and questions[50][1] is None)
+    indices = range(1, 51) if part == 1 else range(51, 101)
+    month = timezone.now().astimezone(MSK).date().replace(day=1)
+    account = MonthlySpend.objects.get(month=month)
+    emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
+         cap=provider._limit())
+    infer = provider.infer_v2
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            for rows in dialogs([(i, questions[i - 1]) for i in indices]):
+                ids = [key(i) for i, _ in rows]
+                if ReportAttempt.objects.filter(pk__in=ids).exists():
+                    # A dialogue cannot be replayed safely after a partial run.
+                    emit("SKIP", ids=[i for i, _ in rows])
+                    continue
+                with transaction.atomic():
+                    suffix = uuid4().hex[:12]
+                    actor = create_user(email=f"qa-{suffix}@example.invalid", password=None, is_active=True)
+                    program, _ = control_program(prefix=suffix)
+                    program.managers.add(actor)
+                    client = APIClient()
+                    client.force_authenticate(actor)
+                    evaluate(client, f"/programs/{program.pk}/report-assistant/", rows, pool, infer)
+                    transaction.set_rollback(True)
+                require(not PartnerProgram.objects.filter(pk=program.pk).exists())
+        finally:
+            pool.submit(connections.close_all).result()
+    account.refresh_from_db()
+    charged = ReportAttempt.objects.filter(pk__in=[key(i) for i in indices], source="qa").count()
+    emit("END", part=part, recorded=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
+    require(charged == 50)
+
+
+def dialogs(items):
+    current = []
+    for row in items:
+        if current and row[1][1] is None:
+            yield current
+            current = []
+        current.append(row)
+    if current:
+        yield current
+
+
+if __name__ == "__main__":
+    require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
+    parts = {"alice-100-dec24-a": 1, "alice-100-dec24-b": 2}
+    selected = os.environ.get("VERIFY_FIXTURE_KEY")
+    require(selected in parts)
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")
+    import django
+
+    django.setup()
+    evaluate_batch(parts[selected])
