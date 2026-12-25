@@ -31,7 +31,7 @@ def corpus():
 
 
 def key(index):
-    return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-24/{index}")
+    return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-25/{index}")
 
 
 def proposal(data, question):
@@ -151,12 +151,10 @@ def check_excel(client, path, report, options):
 
 def evaluate(client, url, rows, pool, infer):
     from report_assistant import provider
-    from report_assistant.errors import InvalidProposal, ReportError
 
     context = None
     options = {"secure": True, "HTTP_HOST": "dev.procollab.ru"}
     for index, (question, previous) in rows:
-        prior = state(context)
         trace = {}
 
         def traced(attempt, message, previous_plan):
@@ -177,12 +175,8 @@ def evaluate(client, url, rows, pool, infer):
         if data.get("report"):
             answer["excel"] = check_excel(client, url, data["report"], options)
         if not trace:
-            # Separately observe the model for fixed, reviewed, synthetic questions
-            # handled locally. Never feed this result into the product or the next turn.
-            try:
-                pool.submit(consume, index, "probe", infer, question, prior, trace).result()
-            except (ReportError, InvalidProposal):
-                pass
+            # Only bill calls made by the real chat. Local answers have no provider latency.
+            trace.update(path="local", input=0, output=0, cost=0, uncertain=False, model_ms=0)
         emit("ROW", id=index, prev=previous, ms=elapsed, answer=answer, ai=trace)
         if trace.get("failure") == 429:
             raise RuntimeError("Dev allowance exhausted")
@@ -203,13 +197,19 @@ def evaluate_batch(part):
     from report_assistant.tests.fixtures import control_program
 
     require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
-    require(provider._limit() == 20_000_000)
+    require(provider._limit() == 17_000_000)
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
     questions = corpus()
-    require(part in (1, 2) and questions[50][1] is None)
-    indices = range(1, 51) if part == 1 else range(51, 101)
+    boundaries = (1, 27, 51, 76, 101)
+    require(1 <= part < len(boundaries))
+    indices = range(boundaries[part - 1], boundaries[part])
+    require(questions[indices.start - 1][1] is None)
     month = timezone.now().astimezone(MSK).date().replace(day=1)
+    require(month.isoformat() == "2026-12-01")
     account = MonthlySpend.objects.get(month=month)
+    # Existing ledger includes pre-test usage. The separate Dec 24 CI batch
+    # is accounted for in the reduced server cap, never by resetting this ledger.
+    require(account.spent_microrub >= 7_365_000)
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
     infer = provider.infer_v2
@@ -235,8 +235,8 @@ def evaluate_batch(part):
             pool.submit(connections.close_all).result()
     account.refresh_from_db()
     charged = ReportAttempt.objects.filter(pk__in=[key(i) for i in indices], source="qa").count()
-    emit("END", part=part, recorded=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
-    require(charged == 50)
+    emit("END", part=part, calls=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
+    require(account.spent_microrub + account.reserved_microrub <= provider._limit())
 
 
 def dialogs(items):
@@ -252,7 +252,7 @@ def dialogs(items):
 
 if __name__ == "__main__":
     require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
-    parts = {"alice-100-dec24-a": 1, "alice-100-dec24-b": 2}
+    parts = {f"alice-100-dec25-{i}": i for i in range(1, 5)}
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")

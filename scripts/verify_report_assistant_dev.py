@@ -173,6 +173,20 @@ def verify():
             if settings.REPORT_ASSISTANT_V2_ENABLED:
                 share, _ = ask(program, "Сколько участников из москвы в процентах и количестве")
                 check((share["total"], share["base_total"], share["share"]) == (76, 95, 80), "City share")
+                _, city = ask(program, "Участники по городам")
+                _, city = ask(program, "А только Москва, без разбивки?", city)
+                _, teamless = ask(program, "Сколько из них без команды?", city)
+                for phrase, base, expected in (
+                    ("от всех участников из Москвы", 76, 19.7),
+                    ("от всех участников без команды", 34, 44.1),
+                    ("от всех участников", 95, 15.8),
+                ):
+                    fraction, ready = ask(program, f"А в процентах {phrase}?", teamless)
+                    check((fraction["total"], fraction["base_total"], fraction["share"]) == (15, base, expected),
+                          "Explicit share base")
+                    exported, _ = ask(program, "Сохрани этот результат в Excel", ready)
+                    check(exported["presentation"] == "file" and exported["base_total"] == base, "Share file")
+                sys.stdout.write(f"{mode}: verified three denominators and follow-up Excel exports\n")
                 subset, _ = ask(program, "Сколько из них из Москвы, числом и в процентах?", context)
                 check(
                     (subset["total"], subset["base_total"], subset["share"]) == (15, 34, 44.1),

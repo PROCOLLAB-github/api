@@ -177,7 +177,7 @@ def _upgrade(state):
 
 def _answer_v2(user, program, payload, ctx, now, attempt, message):
     previous = _upgrade(ctx["state"])
-    message, as_file = split_output(message)
+    message, as_file = split_output(message, previous)
     refresh = payload.get("refresh")
     if refresh:
         as_file = ctx.get("as_file", False)

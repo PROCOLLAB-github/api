@@ -57,6 +57,7 @@ DIMENSIONS = {
 }
 WITH_TEAM = "С командой"
 WITHOUT_TEAM = "Без команды"
+UNKNOWN_ORIGINAL_CASE = "Исходный кейс неизвестен"
 MAX_CONDITIONS = 6
 MAX_VALUES = 8
 MAX_ROWS = 3661
