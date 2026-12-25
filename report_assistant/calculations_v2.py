@@ -118,7 +118,7 @@ def _resolve(records, plan):
             if field not in ("city", "original_case") or operation in ("present", "missing"):
                 continue
             known = {dims[field] for dims, _ in records if dims[field] is not None}
-            catalog = known | set(CITY_ALIASES) if field == "city" else known
+            catalog = known | (set(CITY_ALIASES) if field == "city" else {UNKNOWN_ORIGINAL_CASE})
             by_key = {}
             for label in sorted(catalog):
                 by_key.setdefault(key(label), []).append(label)

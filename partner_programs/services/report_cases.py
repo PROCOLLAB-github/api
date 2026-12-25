@@ -8,8 +8,9 @@ from partner_programs.constants import PROGRAM_CASE_FIELD_NAME
 from partner_programs.models import PartnerProgramProject
 from partner_programs.solution_models import ProgramSolution, SolutionAdministrativeChange
 
+from .report_catalog import UNKNOWN_ORIGINAL_CASE
+
 NO_CASE_AT_SUBMISSION = "Без кейса при сдаче"
-UNKNOWN_ORIGINAL_CASE = "Исходный кейс неизвестен"
 
 
 def _case_name(value):

@@ -127,6 +127,74 @@ class FlexibleReportTests(TestCase):
         self.assertEqual(sheet["C8"].number_format, "0.0%")
         self.assertAlmostEqual(sheet["C9"].value, 15 / 34)
 
+    def test_explicit_denominators_repartition_the_same_selection(self):
+        cities = self.ask("Участники по городам")
+        city = self.ask("А только Москва, без разбивки?", cities)
+        people = self.ask("Сколько из них без команды?", city)
+        self.assertEqual(people["report"]["total"], 15)
+        for phrase, denominator, percentage in (
+            ("А в процентах от всех участников из Москвы?", 76, 19.7),
+            ("А в процентах от всех участников без команды?", 34, 44.1),
+            ("А в процентах от всех участников?", 95, 15.8),
+        ):
+            with self.subTest(phrase=phrase):
+                result = self.ask(phrase, people)
+                report = result["report"]
+                values = report["total"], report["base_total"], report["share"]
+                self.assertEqual(values, (15, denominator, percentage))
+                file = self.ask("Сохрани этот результат в Excel", result)["report"]
+                book = service.download(self.manager, self.program.pk, file["id"], "admin")
+                sheet = load_workbook(BytesIO(book.content)).active
+                self.assertAlmostEqual(sheet["C8"].value, 15 / denominator)
+        self.assertEqual(self.ask("Какую долю всех участников они составляют?")["kind"], "clarify")
+
+    def test_context_and_explicit_format_changes(self):
+        day = self.ask("Сколько решений за 20 декабря 2025?")
+        result = self.ask("А по кейсу «Робототехника» за тот же день?", day)
+        self.assertEqual(result["report"]["total"], 38)
+        self.assertEqual(result["report"]["period"], day["report"]["period"])
+        self.assertEqual(self.ask("Выгрузи эту сводку в Excel", result)["report"]["presentation"], "file")
+        month = self.ask("Сколько решений за декабрь 2025?")
+        self.assertEqual(self.ask("А за тот же день по Логистике?", month)["kind"], "unsupported")
+        split = self.ask("Посчитай участников с командой и без команды")
+        self.assertEqual(dict(split["report"]["rows"]), {"С командой": 61, "Без команды": 34})
+        pending = self.ask("Сколько у нас всего за январь 2025?")
+        self.assertEqual(pending["slot"], "metric")
+        self.assertEqual(self.ask("Участники", pending)["report"]["total"], 0)
+        self.assertEqual(self.ask("Сколько решений без выбранного кейса?")["report"]["total"], 2)
+        self.assertEqual(self.ask("У скольких решений исходный кейс неизвестен?")["report"]["total"], 8)
+
+    @patch("report_assistant.provider.ai_enabled", return_value=True)
+    @patch("report_assistant.provider.infer_v2")
+    def test_native_phrasing_and_equivalent_dates_do_not_drop_filters(self, infer, enabled):
+        query = "Интересует число участников без команды с 19 по 21 декабря 2025 включительно"
+        plan = {
+            "intent": "report", "metric": "participants", "period": "19 по 21 декабря 2025",
+            "group_by": [], "measure": "",
+            "conditions": [{"field": "team", "operation": "eq", "text": ["без команды"]}],
+        }
+        infer.return_value = plan
+        self.assertEqual(self.ask(query)["report"]["total"], 34)
+        infer.assert_called_once()
+        for change in ({"period": "20 по 21 декабря 2025"}, {"conditions": []}, {"period": ""}):
+            infer.return_value = {**plan, **change}
+            self.assertEqual(self.ask(query)["reason"], "invalid_plan")
+        infer.reset_mock()
+        for text in (" и покажи телефоны", " из другой программы", " и напиши калькулятор", " только студенты"):
+            self.assertEqual(self.ask(query + text)["kind"], "unsupported")
+        infer.assert_not_called()
+
+    def test_ordinary_variants_preserve_the_metric_and_the_calendar(self):
+        for phrase, total in (
+            ("Сколько регистраций у нас за все время?", 95),
+            ("Сколько учасников уже состоит в команде?", 61),
+            ("Дай общее число регестраций за 20 декабря 2025 по московскому времени", 95),
+            ("Сколько казанских участников пока без команды?", 12),
+            ("Посчитай сдачи с 18 по 19 декабря 2025 включительно", 0),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.ask(phrase)["report"]["total"], total)
+
     def test_empty_denominator_and_valid_zero_share(self):
         empty = self.ask("Сколько участников из Москвы в процентах за 2025-12-19?")["report"]
         self.assertEqual((empty["total"], empty["base_total"], empty["share"]), (0, 0, None))

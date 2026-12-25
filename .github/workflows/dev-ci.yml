@@ -13,7 +13,7 @@ on:
         description: "DEV operation"
         type: choice
         default: deploy
-        options: [deploy, verify_direct_dialog, prepare_direct_dialog_storage, recover_direct_dialog_fixture, verify_solution_rollback, prepare_solution_browser, finalize_solution_browser, verify_program_publication, grant_program_creator_11, dependency_backup, dependency_verify, prepare_pr517_closeout, prepare_expert_rating, verify_program_management, verify_report_assistant, benchmark_report_assistant, benchmark_assistant_isolated]
+        options: [deploy, verify_direct_dialog, prepare_direct_dialog_storage, recover_direct_dialog_fixture, verify_solution_rollback, prepare_solution_browser, finalize_solution_browser, verify_program_publication, grant_program_creator_11, dependency_backup, dependency_verify, prepare_pr517_closeout, prepare_expert_rating, verify_program_management, verify_report_assistant, benchmark_report_assistant]
       dependency_backup_key:
         description: "Ключ резервной копии для проверки сохранности данных dev"
         type: string
@@ -440,158 +440,9 @@ jobs:
             registration_request_emails_b64='$registration_request_emails_b64'
             $DEV_DEPLOY_SCRIPT"
             node scripts/dev_ci_ssh.cjs
-  isolated-assistant:
-    name: Вопросы 85–100 в изолированном Dev
-    if: >-
-      github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' &&
-      inputs.operation == 'benchmark_assistant_isolated' &&
-      github.run_number == 676 && github.run_attempt == 1
-    environment: dev
-    runs-on: ubuntu-latest
-    timeout-minutes: 24
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_DB: procollab_ci
-          POSTGRES_USER: procollab_ci
-          POSTGRES_PASSWORD: procollab_ci_password
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U procollab_ci -d procollab_ci"
-          --health-interval 10s --health-timeout 5s --health-retries 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Проверить версию Dev, подготовить временную базу без данных платформы
-        shell: bash
-        run: |
-          set -eu
-          base=1415176d1c9e90a3af3f17aa5b8da798d351e4f8
-          test "$(git rev-parse HEAD^)" = "$base"
-          test "$(git diff --name-only "$base" HEAD)" = .github/workflows/dev-ci.yml
-          docker build --tag assistant-check:dev .
-          docker run --rm --network host -e DJANGO_SETTINGS_MODULE=procollab.settings_ci \
-            -e DJANGO_SECRET_KEY=ci-only-not-production-secret \
-            assistant-check:dev python manage.py migrate --noinput
-      - name: Проверить вопросы 85–100 с учётом дневной детализации
-        shell: bash
-        env:
-          REPORT_AI_API_KEY: ${{ secrets.DEV_REPORT_AI_API_KEY }}
-          REPORT_AI_FOLDER_ID: ${{ secrets.DEV_REPORT_AI_FOLDER_ID }}
-          REPORT_AI_EXPIRES_AT: ${{ vars.DEV_REPORT_AI_EXPIRES_AT }}
-          SERVER_LIMIT: ${{ vars.DEV_REPORT_AI_MONTHLY_RUB }}
-        run: |
-          set -eu
-          test "$SERVER_LIMIT" = 10
-          test "$REPORT_AI_EXPIRES_AT" = '2026-12-30T19:48:45Z'
-          docker run --rm -i --network host -e DJANGO_SETTINGS_MODULE=procollab.settings_ci \
-            -e DJANGO_SECRET_KEY=ci-only-not-production-secret \
-            -e REPORT_AI_API_KEY -e REPORT_AI_FOLDER_ID -e REPORT_AI_EXPIRES_AT \
-            -e REPORT_ASSISTANT_ENABLED=True -e REPORT_ASSISTANT_V2_ENABLED=True \
-            -e REPORT_AI_MONTHLY_RUB=20 -e SERVER_LIMIT \
-            assistant-check:dev python - <<'PY'
-          import os
-          import django
-          django.setup()
-          from django.db import connection
-          from django.utils import timezone
-          from report_assistant.calculations import MSK
-          from report_assistant.models import MonthlySpend
-          from scripts.benchmark_report_assistant_dev import require
-
-          require(connection.vendor == "postgresql")
-          require(connection.settings_dict["HOST"] == "127.0.0.1")
-          require(connection.settings_dict["NAME"] == "procollab_ci")
-          require(not MonthlySpend.objects.exists())
-          require(os.environ["SERVER_LIMIT"] == "10")
-          from concurrent.futures import ThreadPoolExecutor
-          from unittest.mock import patch
-          from scripts import benchmark_report_assistant_dev as bench
-
-          from django.conf import settings
-          from django.db import connections, transaction
-          from rest_framework.test import APIClient
-
-          from partner_programs.models import PartnerProgram
-          from partner_programs.tests.helpers import create_user
-          from report_assistant import provider
-          from report_assistant.models import ReportAttempt
-          from report_assistant.tests.fixtures import control_program
-          from scripts.benchmark_report_assistant_dev import corpus, emit, evaluate, key
-
-          questions = corpus()
-          require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
-          require(provider._limit() == 20_000_000 and provider.MAX_OUTPUT == 384)
-          require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
-          require(all(questions[i - 1][1] is None for i in range(85, 101)))
-
-          # Yandex Billing for the whole Dev folder, December through the first
-          # batch: 7.23 RUB before discounts. Lock 8 RUB. This includes earlier
-          # server usage. The server's separate 10 RUB cap already has 7.365 RUB
-          # used (run 51654623993), leaving 2.635 RUB. Lock 3 RUB for future use.
-          # Lock another 2 RUB for 83-84, including the full uncertain reservation
-          # in run 51672380687. No prior charge or real server ledger is modified.
-          month = timezone.now().astimezone(MSK).date().replace(day=1)
-          require(month.isoformat() == "2026-12-01")
-          paid = provider._price(52_633 + 656, 3_961 + 41)
-          require(paid == 6_129_300)
-          prior = 8_000_000
-          future_server = 3_000_000
-          second_run = 2_000_000
-          require(prior >= 7_230_000 and 10_000_000 - 7_365_000 <= future_server)
-          require(1_486_200 + 73_800 <= second_run)
-          locked = prior + future_server + second_run - paid
-          require(provider._limit() - locked - paid == 7_000_000)
-
-          # Keep production transport unchanged in every chat request. The
-          # separate diagnostic is called only after the actual HTTP answer.
-          consume_once = bench.consume
-          post = provider.requests.post
-
-          def diagnostic_post(url, **options):
-              require(url == provider.ENDPOINT and options["timeout"] == (3, 12))
-              options["timeout"] = (3, 45)
-              return post(url, **options)
-
-          def observe(index, path, *args):
-              require(85 <= index <= 100 and path in ("chat", "probe"))
-              if path == "chat":
-                  return consume_once(index, path, *args)
-              with patch.object(provider.requests, "post", diagnostic_post):
-                  return consume_once(index, path, *args)
-
-          bench.consume = observe
-          ledger = MonthlySpend.objects.create(month=month, spent_microrub=paid, reserved_microrub=locked)
-          print("VERIFIED_ISOLATED_DEV_REF=061090dd8835219e2166311ca3dced72a48d590c")
-          emit("START", part=4, spent=paid, reserved=ledger.reserved_microrub, cap=provider._limit())
-          with ThreadPoolExecutor(max_workers=1) as pool:
-              try:
-                  for index in range(85, 101):
-                      with transaction.atomic():
-                          prefix = f"tail-{index}"
-                          manager = create_user(email=f"{prefix}@example.invalid", password=None, is_active=True)
-                          program, _ = control_program(prefix=prefix)
-                          program.managers.add(manager)
-                          client = APIClient()
-                          client.force_authenticate(manager)
-                          evaluate(client, f"/programs/{program.pk}/report-assistant/",
-                                   [(index, questions[index - 1])], pool, provider.infer_v2)
-                          transaction.set_rollback(True)
-                      require(not PartnerProgram.objects.filter(pk=program.pk).exists())
-              finally:
-                  pool.submit(connections.close_all).result()
-          ledger.refresh_from_db()
-          recorded = ReportAttempt.objects.filter(pk__in=[key(i) for i in range(85, 101)], source="qa").count()
-          emit("END", part=4, recorded=recorded, spent=ledger.spent_microrub, reserved=ledger.reserved_microrub)
-          require(recorded == 16 and ledger.reserved_microrub == locked and ledger.spent_microrub - paid <= 7_000_000)
-          PY
   solution-acceptance:
     name: Solution acceptance
-    if: github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy' && inputs.operation != '' && inputs.operation != 'dependency_backup' && inputs.operation != 'dependency_verify' && inputs.operation != 'verify_direct_dialog' && inputs.operation != 'prepare_direct_dialog_storage' && inputs.operation != 'recover_direct_dialog_fixture' && inputs.operation != 'benchmark_assistant_isolated'
+    if: github.ref == 'refs/heads/dev' && github.event_name == 'workflow_dispatch' && inputs.operation != 'deploy' && inputs.operation != '' && inputs.operation != 'dependency_backup' && inputs.operation != 'dependency_verify' && inputs.operation != 'verify_direct_dialog' && inputs.operation != 'prepare_direct_dialog_storage' && inputs.operation != 'recover_direct_dialog_fixture'
     environment: dev
     runs-on: ubuntu-latest
     timeout-minutes: 12

@@ -70,9 +70,9 @@ def _parts(endpoint):
 
 def period_options(period, today, years):
     """Return inclusive bounds keyed by year, with key None for an unambiguous date."""
-    if period is None or re.fullmatch(ALL_TIME, period.lower()):
+    if period is None:
         return {None: (None, None)}
-    period = re.sub(r"^(?:за|в|на)\s+", "", period.lower().strip())
+    period = re.sub(r"^(?:за|в|на)\s+", "", period.lower().replace("ё", "е").strip())
     if re.fullmatch(ALL_TIME, period):
         return {None: (None, None)}
     if period in RELATIVE:

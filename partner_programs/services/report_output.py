@@ -15,11 +15,13 @@ FORMAT = re.compile(
 PREFIX = re.compile(
     r"^(?:(?:а|можно|давай|пожалуйста|теперь|мне|это|этот|тот же|этот же|"
     r"сделай(?:те)?|сформируй(?:те)?|подготовь(?:те)?|пришли(?:те)?|дай(?:те)?|покажи(?:те)?|"
+    r"сохрани(?:те)?|эту|этот же|ту же|сводн(?:ый|ую)|предыдущ(?:ий|ую)|"
     r"отч[её]т|сводку|результат|для скачивания)\b[\s,.!?]*)+", re.I,
 )
+SAME_VALUE = re.compile(r"с\s+(?:этим|тем\s+же)\s+(процентом|количеством|результатом)[!.?]*", re.I)
 
 
-def split_output(message):
+def split_output(message, previous=None):
     """Return the question and its output mode. An empty question reuses a ready report."""
     explicit = False
 
@@ -34,5 +36,10 @@ def split_output(message):
     if not explicit:
         return message, False
     question = PREFIX.sub("", question.strip(" \t\r\n,.!?")).strip()
+    same = SAME_VALUE.fullmatch(question)
+    if same and previous and (
+        same[1].lower() != "процентом" or "share" in previous.get("measures", [])
+    ):
+        return "", True
     # Do not let an export-only continuation silently discard new conditions.
     return question, True
