@@ -6,10 +6,11 @@ import requests
 from django.test import TestCase, override_settings
 from openpyxl import load_workbook
 
+from partner_programs.models import PartnerProgramUserProfile
 from partner_programs.tests.helpers import create_program_member, create_user
 from report_assistant import service
 
-from .fixtures import control_program
+from .fixtures import DEC20, control_program
 from .test_provider import completion
 
 
@@ -183,6 +184,71 @@ class FlexibleReportTests(TestCase):
         for text in (" и покажи телефоны", " из другой программы", " и напиши калькулятор", " только студенты"):
             self.assertEqual(self.ask(query + text)["kind"], "unsupported")
         infer.assert_not_called()
+
+    @patch("report_assistant.provider.ai_enabled", return_value=True)
+    @patch("report_assistant.provider.infer_v2")
+    def test_people_use_registration_as_a_date_not_a_record_count(self, infer, enabled):
+        extra = PartnerProgramUserProfile.objects.create(
+            partner_program=self.program, user=None, partner_program_data={},
+        )
+        PartnerProgramUserProfile.objects.filter(pk=extra.pk).update(datetime_created=DEC20)
+        proposal = {
+            "intent": "report", "metric": "registrations", "period": "декабрь 2025",
+            "group_by": ["day"], "measure": "", "conditions": [],
+        }
+        infer.return_value = proposal
+        people = self.ask("Разбей участников по дням регистрации за декабрь 2025.")["report"]
+        records = self.ask("Разбей регистрации по дням за декабрь 2025.")["report"]
+        self.assertEqual((people["total"], len(people["rows"]), people["rows"][19][1]), (95, 31, 95))
+        self.assertEqual((records["total"], records["rows"][19][1]), (96, 96))
+        for label, days, expected in (
+            ("Посчитай участников с регистрацией с 21 по 31 декабря 2025.", "21 по 31 декабря 2025", 0),
+            ("Нужен итог участников с регистрацией с 19 по 20 декабря 2025.", "19 по 20 декабря 2025", 95),
+        ):
+            infer.return_value = {**proposal, "group_by": [], "period": days, "measure": "count"}
+            self.assertEqual(self.ask(label)["report"]["total"], expected)
+            self.assertEqual(infer.call_args.args[1], label)
+        self.assertEqual(infer.call_count, 4)
+        question = "Разбей участников по дням регистрации за декабрь 2025."
+        for mismatch in (
+            {"intent": "unsupported"}, {"period": "январь 2025"}, {"group_by": []}, {"metric": "submissions"},
+            {"conditions": [{"field": "team", "operation": "eq", "text": ["без команды"]}]},
+        ):
+            infer.return_value = {**proposal, **mismatch}
+            self.assertEqual(self.ask(question)["reason"], "invalid_plan")
+        infer.return_value = {**proposal, "period": "", "group_by": []}
+        self.assertEqual(self.ask("Сколько участников?")["reason"], "invalid_plan")
+        self.assertEqual(self.ask("Сколько участников и регистраций за декабрь 2025?")["kind"], "clarify")
+        self.assertEqual(self.ask("Сколько участников или регистраций за декабрь 2025?")["kind"], "clarify")
+        combined = self.ask("Разбей участников одновременно по городам и дням регистрации.")
+        self.assertEqual((combined["kind"], combined["slot"]), ("clarify", "group_by"))
+        infer.return_value = {**proposal, "metric": "participants"}
+        self.assertEqual(self.ask("Разбей регистрации по дням за декабрь 2025.")["reason"], "invalid_plan")
+
+    @patch("report_assistant.provider.ai_enabled", return_value=True)
+    @patch("report_assistant.provider.infer_v2")
+    def test_team_membership_requires_the_exact_polarity_and_city(self, infer, enabled):
+        city = {"field": "city", "operation": "missing", "text": ["без города"]}
+        team = {"field": "team", "operation": "missing", "text": ["без команды"]}
+        query = "Нужен общий итог участников без города и без команды."
+        proposal = {
+            "intent": "report", "metric": "participants", "period": "",
+            "group_by": [], "measure": "", "conditions": [city, team],
+        }
+        infer.return_value = proposal
+        self.assertEqual(self.ask(query)["report"]["total"], 7)
+        infer.assert_called_once()
+        for incorrect in (
+            [city], [team], [city, {**team, "operation": "present"}], [city, {**team, "operation": "not_in"}],
+            [city, {**team, "text": ["команды"]}], [city, {**team, "text": ["с командой"]}],
+            [{**city, "operation": "present"}, team],
+        ):
+            infer.return_value = {**proposal, "conditions": incorrect}
+            self.assertEqual(self.ask(query)["reason"], "invalid_plan")
+        infer.return_value = {**proposal, "conditions": [city, {
+            "field": "team", "operation": "present", "text": ["с командой"],
+        }]}
+        self.assertEqual(self.ask("Сколько участников без города с командой?")["report"]["total"], 0)
 
     def test_ordinary_variants_preserve_the_metric_and_the_calendar(self):
         for phrase, total in (
