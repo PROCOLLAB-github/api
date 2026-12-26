@@ -21,17 +21,25 @@ def require(condition):
         raise RuntimeError("Report evaluation guard failed")
 
 
+CAP = 27_000_000
+REGRESSIONS = (33, 41, 43, 84)
+
+
 def corpus():
-    path = Path("scripts/report_questions_dev.json")
-    questions = json.loads(path.read_text(encoding="utf-8"))
+    previous_suite = json.loads(Path("scripts/report_questions_dev.json").read_text(encoding="utf-8"))
+    questions = json.loads(Path("scripts/report_questions_dec26.json").read_text(encoding="utf-8"))
     require(len(questions) == 100 and len({row[0].strip().casefold() for row in questions}) == 100)
+    require(not {q.strip().casefold() for q, _ in previous_suite} & {q.strip().casefold() for q, _ in questions})
+    questions.extend(previous_suite[i - 1] for i in REGRESSIONS)
     for i, (text, previous) in enumerate(questions, 1):
         require((previous is None or 0 < previous == i - 1) and 0 < len(text) <= 400)
+        if (i - 1) % 25 == 0 or i > 100:
+            require(previous is None)
     return questions
 
 
 def key(index):
-    return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-25/{index}")
+    return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-26/{index}")
 
 
 def proposal(data, question):
@@ -75,7 +83,7 @@ def consume(index, path, infer, message, previous, trace):
 
     require(connection.get_autocommit() and provider.ai_enabled())
     cap = provider._limit()
-    require(cap is not None and 0 < cap <= 20_000_000)
+    require(cap == CAP)
     meter, created = ReportAttempt.objects.get_or_create(
         id=key(index), defaults={"kind": "qa", "source": "qa", "scenario": key(0)},
     )
@@ -197,10 +205,11 @@ def evaluate_batch(part):
     from report_assistant.tests.fixtures import control_program
 
     require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
-    require(provider._limit() == 17_000_000)
+    require(provider._limit() == CAP)
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
     questions = corpus()
-    boundaries = (1, 27, 51, 76, 101)
+    # Part 5 reruns only the four previous refusals, outside the new sample.
+    boundaries = (1, 26, 51, 76, 101, 105)
     require(1 <= part < len(boundaries))
     indices = range(boundaries[part - 1], boundaries[part])
     require(questions[indices.start - 1][1] is None)
@@ -209,7 +218,7 @@ def evaluate_batch(part):
     account = MonthlySpend.objects.get(month=month)
     # Existing ledger includes pre-test usage. The separate Dec 24 CI batch
     # is accounted for in the reduced server cap, never by resetting this ledger.
-    require(account.spent_microrub >= 7_365_000)
+    require(account.spent_microrub >= 12_355_300)
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
     infer = provider.infer_v2
@@ -252,7 +261,7 @@ def dialogs(items):
 
 if __name__ == "__main__":
     require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
-    parts = {f"alice-100-dec25-{i}": i for i in range(1, 5)}
+    parts = {f"alice-100-dec26-{i}": i for i in range(1, 6)}
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")
