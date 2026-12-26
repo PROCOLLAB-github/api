@@ -118,6 +118,8 @@ def state(context):
 
 def actual(data, code):
     result = {"http": code, "kind": data.get("kind", "error")}
+    if result["kind"] == "clarify":
+        result["question"] = str(data.get("message", ""))[:240]
     for name in ("reason", "slot", "choices"):
         if data.get(name):
             result[name] = data[name]
@@ -159,6 +161,7 @@ def check_excel(client, path, report, options):
 
 def evaluate(client, url, rows, pool, infer):
     from report_assistant import provider
+    from report_assistant.errors import InvalidProposal, ReportError
 
     context = None
     options = {"secure": True, "HTTP_HOST": "dev.procollab.ru"}
@@ -183,8 +186,12 @@ def evaluate(client, url, rows, pool, infer):
         if data.get("report"):
             answer["excel"] = check_excel(client, url, data["report"], options)
         if not trace:
-            # Only bill calls made by the real chat. Local answers have no provider latency.
-            trace.update(path="local", input=0, output=0, cost=0, uncertain=False, model_ms=0)
+            # Only the fixed synthetic corpus is eligible. Observe Alice separately
+            # after scoring the API response. Never use this plan in the dialogue.
+            try:
+                pool.submit(consume, index, "probe", infer, question, state(context), trace).result()
+            except (ReportError, InvalidProposal):
+                pass
         emit("ROW", id=index, prev=previous, ms=elapsed, answer=answer, ai=trace)
         if trace.get("failure") == 429:
             raise RuntimeError("Dev allowance exhausted")
@@ -245,6 +252,7 @@ def evaluate_batch(part):
     account.refresh_from_db()
     charged = ReportAttempt.objects.filter(pk__in=[key(i) for i in indices], source="qa").count()
     emit("END", part=part, calls=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
+    require(charged == len(indices))
     require(account.spent_microrub + account.reserved_microrub <= provider._limit())
 
 
