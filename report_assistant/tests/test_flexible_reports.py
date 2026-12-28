@@ -11,6 +11,7 @@ from partner_programs.tests.helpers import create_program_member, create_user
 from report_assistant import service
 
 from .fixtures import DEC20, control_program
+from .test_alice_plans import condition, proposal as model_reply
 from .test_provider import completion
 
 
@@ -69,7 +70,10 @@ class FlexibleReportTests(TestCase):
     @patch("report_assistant.provider.ai_enabled", return_value=True)
     @patch("report_assistant.provider.infer_v2")
     def test_file_continuation_reuses_snapshot_until_explicit_refresh(self, infer, enabled):
+        infer.return_value = model_reply(group_by=["city"])
         prior = self.ask("Участники по городам")
+        infer.assert_called_once()
+        infer.reset_mock()
         create_program_member(self.program)
         attached = self.ask("А можно это в Excel?", prior)
         self.assertEqual(attached["report"]["presentation"], "file")
@@ -169,11 +173,9 @@ class FlexibleReportTests(TestCase):
     @patch("report_assistant.provider.infer_v2")
     def test_native_phrasing_and_equivalent_dates_do_not_drop_filters(self, infer, enabled):
         query = "Интересует число участников без команды с 19 по 21 декабря 2025 включительно"
-        plan = {
-            "intent": "report", "metric": "participants", "period": "19 по 21 декабря 2025",
-            "group_by": [], "measure": "",
-            "conditions": [{"field": "team", "operation": "eq", "text": ["без команды"]}],
-        }
+        plan = model_reply(
+            period="19 по 21 декабря 2025", conditions=[condition("team", "eq", "без команды")],
+        )
         infer.return_value = plan
         self.assertEqual(self.ask(query)["report"]["total"], 34)
         infer.assert_called_once()
@@ -192,10 +194,7 @@ class FlexibleReportTests(TestCase):
             partner_program=self.program, user=None, partner_program_data={},
         )
         PartnerProgramUserProfile.objects.filter(pk=extra.pk).update(datetime_created=DEC20)
-        proposal = {
-            "intent": "report", "metric": "registrations", "period": "декабрь 2025",
-            "group_by": ["day"], "measure": "", "conditions": [],
-        }
+        proposal = model_reply("registrations", period="декабрь 2025", group_by=["day"])
         infer.return_value = proposal
         people = self.ask("Разбей участников по дням регистрации за декабрь 2025.")["report"]
         records = self.ask("Разбей регистрации по дням за декабрь 2025.")["report"]
@@ -212,14 +211,16 @@ class FlexibleReportTests(TestCase):
         question = "Разбей участников по дням регистрации за декабрь 2025."
         for mismatch in (
             {"intent": "unsupported"}, {"period": "январь 2025"}, {"group_by": []}, {"metric": "submissions"},
-            {"conditions": [{"field": "team", "operation": "eq", "text": ["без команды"]}]},
+            {"conditions": [condition("team", "eq", "без команды")]},
         ):
             infer.return_value = {**proposal, **mismatch}
             self.assertEqual(self.ask(question)["reason"], "invalid_plan")
         infer.return_value = {**proposal, "period": "", "group_by": []}
         self.assertEqual(self.ask("Сколько участников?")["reason"], "invalid_plan")
+        infer.return_value = model_reply("", intent="metric", period="декабрь 2025")
         self.assertEqual(self.ask("Сколько участников и регистраций за декабрь 2025?")["kind"], "clarify")
         self.assertEqual(self.ask("Сколько участников или регистраций за декабрь 2025?")["kind"], "clarify")
+        infer.return_value = model_reply(group_by=["city", "day"])
         combined = self.ask("Разбей участников одновременно по городам и дням регистрации.")
         self.assertEqual((combined["kind"], combined["slot"]), ("clarify", "group_by"))
         infer.return_value = {**proposal, "metric": "participants"}
@@ -228,13 +229,10 @@ class FlexibleReportTests(TestCase):
     @patch("report_assistant.provider.ai_enabled", return_value=True)
     @patch("report_assistant.provider.infer_v2")
     def test_team_membership_requires_the_exact_polarity_and_city(self, infer, enabled):
-        city = {"field": "city", "operation": "missing", "text": ["без города"]}
-        team = {"field": "team", "operation": "missing", "text": ["без команды"]}
+        city = condition("city", "missing", "без города")
+        team = condition("team", "missing", "без команды")
         query = "Нужен общий итог участников без города и без команды."
-        proposal = {
-            "intent": "report", "metric": "participants", "period": "",
-            "group_by": [], "measure": "", "conditions": [city, team],
-        }
+        proposal = model_reply(conditions=[city, team])
         infer.return_value = proposal
         self.assertEqual(self.ask(query)["report"]["total"], 7)
         infer.assert_called_once()
@@ -245,9 +243,7 @@ class FlexibleReportTests(TestCase):
         ):
             infer.return_value = {**proposal, "conditions": incorrect}
             self.assertEqual(self.ask(query)["reason"], "invalid_plan")
-        infer.return_value = {**proposal, "conditions": [city, {
-            "field": "team", "operation": "present", "text": ["с командой"],
-        }]}
+        infer.return_value = {**proposal, "conditions": [city, condition("team", "present", "с командой")]}
         self.assertEqual(self.ask("Сколько участников без города с командой?")["report"]["total"], 0)
 
     def test_ordinary_variants_preserve_the_metric_and_the_calendar(self):
@@ -336,11 +332,7 @@ class FlexibleReportTests(TestCase):
         )
         for question, value in samples:
             with self.subTest(question=question):
-                proposal = {
-                    "intent": "report", "metric": "participants", "period": "",
-                    "group_by": [], "measure": "share",
-                    "conditions": [{"field": "city", "operation": "eq", "text": [value]}],
-                }
+                proposal = model_reply(measure="share", conditions=[condition("city", "eq", value)])
                 infer.return_value = proposal
                 report = self.ask(question)["report"]
                 expected = (12, 95, 12.6) if value == "Казани" else (76, 95, 80)
@@ -354,10 +346,7 @@ class FlexibleReportTests(TestCase):
 
     def test_alice_enables_grounded_conceptual_grouping(self):
         query = "Какова у нас география участников в долях?"
-        raw = {
-            "intent": "report", "metric": "participants", "period": "",
-            "group_by": ["city"], "measure": "share", "conditions": [],
-        }
+        raw = model_reply(group_by=["city"], measure="share")
         self.assertEqual(self.ask(query)["kind"], "unsupported")
         with patch("report_assistant.provider.ai_enabled", return_value=True), patch(
             "report_assistant.provider.infer_v2", return_value=raw,
@@ -376,11 +365,8 @@ class FlexibleReportTests(TestCase):
     @patch("report_assistant.provider.requests.post")
     def test_alice_proposal_is_verified_before_calculation(self, post):
         query = "Сколько участников без команды?"
-        evidence = {"field": "team", "operation": "eq", "text": ["без команды"]}
-        plan = {
-            "intent": "report", "metric": "participants", "period": "", "group_by": [],
-            "measure": "", "conditions": [evidence],
-        }
+        evidence = condition("team", "eq", "без команды")
+        plan = model_reply(conditions=[evidence])
         post.return_value = completion(json.dumps(plan))
         self.assertEqual(self.ask(query)["report"]["total"], 34)
         body = post.call_args.kwargs["json"]
@@ -390,7 +376,7 @@ class FlexibleReportTests(TestCase):
             for bad in (
                 {**plan, "conditions": []},
                 {**plan, "conditions": [{**evidence, "text": ["команды"]}]},
-                {**plan, "conditions": [evidence, {"field": "city", "operation": "missing", "text": ["без"]}]},
+                {**plan, "conditions": [evidence, condition("city", "missing", "без")]},
                 {**plan, "program_id": 45},
             ):
                 post.return_value = completion(json.dumps(bad))

@@ -124,3 +124,36 @@ def period_options(period, today, years):
             key = year if first_year is None and last_year is None else None
             options[key] = (start.isoformat(), end.isoformat())
     return options
+
+
+def calendar_options(quote, today, years):
+    """Resolve a quoted interval in Moscow time. Never accept model-generated ISO bounds."""
+    text = " ".join(quote.lower().replace("ё", "е").split()).strip(" .,")
+    text = re.sub(r"^(?:(?:за|в|на|по|до|весь|всю|все)\s+)+", "", text)
+    text = re.sub(r"\s+(?:включительно|по московскому времени|мск)$", "", text)
+    options = period_options(quote, today, years) or period_options(text, today, years)
+    if options:
+        return options
+    pair = re.fullmatch(rf"(\d{{1,2}})\s+и\s+(\d{{1,2}})\s+({NAMED_MONTH})", text)
+    if pair and int(pair[1]) + 1 == int(pair[2]):
+        return period_options(f"{pair[1]}–{pair[2]} {pair[3]}", today, years)
+    calendar = re.fullmatch(
+        r"(?:(перв\w*|втор\w*|трет\w*|четверт\w*|[1-4](?:-й|й)?|iv|iii|ii|i)\s+"
+        r"(квартал\w*|полугоди\w*)\s+)?(\d{4})(?:\s*г(?:од[ау]?|\.)?)?", text,
+    )
+    if not calendar:
+        return {}
+    ordinal, unit, year = calendar.groups()
+    year = int(year)
+    if not 1900 <= year <= 9998:
+        return {}
+    first, last = 1, 12
+    if ordinal:
+        size = 3 if unit.startswith("квартал") else 6
+        number = next(i for i, pattern in enumerate(
+            ("перв|1|i$", "втор|2|ii$", "трет|3|iii$", "четверт|4|iv$"), 1,
+        ) if re.match(pattern, ordinal))
+        first, last = 1 + (number - 1) * size, number * size
+        if last > 12:
+            return {}
+    return {None: (date(year, first, 1).isoformat(), date(year, last, monthrange(year, last)[1]).isoformat())}

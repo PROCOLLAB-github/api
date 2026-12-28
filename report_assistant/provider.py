@@ -10,7 +10,7 @@ from django.conf import settings
 from django.db.models import F
 from django.utils import timezone
 
-from partner_programs.services import report_parser, report_parser_v2
+from partner_programs.services import report_intent, report_parser
 
 from .calculations import MSK
 from .errors import InvalidProposal, ReportError
@@ -98,7 +98,10 @@ def infer_v2(attempt, message, previous):
         key: previous[key] for key in ("metric", "start", "end", "group_by", "measures")
         if previous.get(key)
     }
-    text = _complete(attempt, message, context, report_parser_v2)
+    for scope in ("filters", "subset"):
+        if previous.get(scope):
+            context[scope] = [[field, op] for field, op, _ in previous[scope]]
+    text = _complete(attempt, message, context, report_intent)
     try:
         return json.loads(text, object_pairs_hook=_unique)
     except (TypeError, ValueError, RecursionError):
