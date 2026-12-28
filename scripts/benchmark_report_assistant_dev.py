@@ -32,6 +32,62 @@ PILOT = [
     (204, ("Для отчета за четвертый квартал 2025 года мне нужен итог регистраций в Excel.", None)),
     (205, ("Сколько сдач с неизвестным первоначальным кейсом было за 2025 год?", None)),
 ]
+REPEAT = [(i + 1000, (q, prev + 1000 if prev else None)) for i, (q, prev) in PILOT]
+FRESH = [
+    (301, ("Для встречи нужна одна цифра. Сколько разных людей у нас зарегистрировалось?", None)),
+    (302, ("Из них сколько еще не вошли ни в одну команду?", 301)),
+    (303, ("Покажи этих ребят по городам.", 302)),
+    (304, ("Сохрани последнюю таблицу в Excel, пожалуйста.", 303)),
+    (305, ("Сколько записей о регистрации было с 19 по 21 декабря 2025 года включительно?", None)),
+    (306, ("Хочу увидеть те же регистрации за каждый день отдельно.", 305)),
+    (307, ("Нужна сводка сданных работ по кейсам на момент сдачи за декабрь 2025 года.", None)),
+    (308, ("У скольких участников так и осталось пустым поле «Город»?", None)),
+    (309, ("Какую долю от всех участников составляют люди с командой?", None)),
+    (310, ("Для рассылки выгрузи имена и адреса почты всех участников.", None)),
+    (311, ("Сколько человек из Казани пришло в программу?", None)),
+    (312, ("А теперь такой же подсчет для Москвы вместо Казани.", 311)),
+    (313, ("Какой процент из них состоит в команде?", 312)),
+    (314, ("На 20 декабря 2025 года сколько регистраций пришлось за этот день?", None)),
+    (315, ("Проверь, сколько решений сдали по кейсу «Робототехника».", None)),
+    (316, ("Дай общее количество сданных решений за ноябрь 2025 года.", None)),
+    (317, ("Сделай Excel с количеством участников по наличию команды.", None)),
+    (318, ("Сколько всего было за декабрь 2025 года?", None)),
+    (319, ("Интересуют регистрации.", 318)),
+    (320, ("Какой процент среди участников без команды приходится на Казань?", None)),
+    (321, ("Сколько человек указали город, но пока не нашли команду?", None)),
+    (322, ("Посчитай сдачи, у которых при сдаче не было кейса.", None)),
+    (323, ("Покажи число регистраций за первое полугодие 2025 года одним числом.", None)),
+    (324, ("Сколько участников младше 18 лет зарегистрировалось за весь период?", None)),
+    (325, ("Выгрузи в эксель количество участников, зарегистрированных в 2025 году, по городам.", None)),
+    (326, ("Сколько у нас всего сдач за все время, без разбивки?", None)),
+    (327, ("А если учитывать только те, где исходный кейс заполнен?", 326)),
+    (328, ("Разложи оставшиеся работы по кейсам.", 327)),
+    (329, ("Мне бы это файлом Excel.", 328)),
+    (330, ("Сколько участников зарегистрировалось за день до 20 декабря 2025 года?", None)),
+    (331, ("Для презентации посчитай процент участников без города от общего числа участников.", None)),
+    (332, ("Выгрузи количество регистраций за весь 2025 год в xlsx.", None)),
+    (333, ("Сколько было участников одновременно без города и без команды?", None)),
+    (334, (
+        "В какой пропорции участники распределены по городам? Покажи долю каждого города от всех участников.", None,
+    )),
+    (335, ("Можешь собрать число участников по всем программам нашей организации?", None)),
+    (336, ("Сколько решений по кейсу «Логистика» сдано в декабре 2025 года?", None)),
+    (337, ("А доля работ по этому кейсу от всех сданных решений за тот же месяц?", 336)),
+    (338, ("Мне нужен итог регистраций за четвертый квартал 2024 года.", None)),
+    (339, ("Покажи, сколько москвичей среди участников пока без команды.", None)),
+    (340, ("Сколько учасников в программе из Казани и Москвы суммарно?", None)),
+    (341, ("Сделай выгрузку в Excel.", None)),
+    (342, ("Нужна разбивка участников по датам регистрации за декабрь 2025 года.", None)),
+    (343, ("Сколько сдач с неизвестным исходным кейсом в процентах от всех сдач?", None)),
+    (344, ("Посчитай регистрации за период с 01.12.2025 по 19.12.2025.", None)),
+    (345, ("Продли период по 20 декабря 2025 года включительно.", 344)),
+    (346, ("Скачай эти данные в Excel.", 345)),
+    (347, ("Сколько участников зарегистрировалось вчера?", None)),
+    (348, ("Собери рейтинг команд по средней оценке экспертов.", None)),
+    (349, ("Среди участников с указанным городом посчитай долю тех, у кого есть команда.", None)),
+    (350, ("В Excel нужны сданные решения за 20 декабря 2025 года в разрезе кейсов.", None)),
+]
+ACCEPTANCE = {"repeat": REPEAT, "fresh1": FRESH[:25], "fresh2": FRESH[25:]}
 
 
 def corpus():
@@ -169,7 +225,7 @@ def check_excel(client, path, report, options):
         book.close()
 
 
-def evaluate(client, url, rows, pool, infer, *, probe=True):
+def evaluate(client, url, rows, pool, infer, *, probe=True, stop_on_limit=False):
     from report_assistant import provider
     from report_assistant.errors import InvalidProposal, ReportError
 
@@ -204,8 +260,12 @@ def evaluate(client, url, rows, pool, infer, *, probe=True):
                 pass
         emit("ROW", id=index, prev=previous, ms=elapsed, answer=answer, ai=trace)
         if trace.get("failure") == 429:
+            if stop_on_limit:
+                emit("LIMIT", id=index)
+                return False
             raise RuntimeError("Dev allowance exhausted")
         context = data.get("context")
+    return True
 
 
 def evaluate_batch(part):
@@ -225,10 +285,14 @@ def evaluate_batch(part):
     require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
     require(provider._limit() == CAP)
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
-    if part == "pilot":
-        items = PILOT
+    if part == "pilot" or part in ACCEPTANCE:
+        items = PILOT if part == "pilot" else ACCEPTANCE[part]
         indices = [index for index, _ in items]
-        require(len(indices) == len(set(indices)) == 5)
+        expected = 5 if part in ("pilot", "repeat") else 25
+        require(len(indices) == len(set(indices)) == expected)
+        require(items[0][1][1] is None)
+        for position, (_, (question, prev)) in enumerate(items):
+            require(0 < len(question) <= 400 and (prev is None or prev == indices[position - 1]))
         require(not ReportAttempt.objects.filter(pk__in=[key(i) for i in indices]).exists())
     else:
         questions = corpus()
@@ -244,6 +308,8 @@ def evaluate_batch(part):
     # Existing ledger includes pre-test usage. The separate Dec 24 CI batch
     # is accounted for in the reduced server cap, never by resetting this ledger.
     require(account.spent_microrub >= 12_355_300)
+    if part in ACCEPTANCE:
+        require(account.spent_microrub >= 21_044_500)
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
     infer = provider.infer_v2
@@ -273,16 +339,20 @@ def evaluate_batch(part):
                     program.managers.add(actor)
                     client = APIClient()
                     client.force_authenticate(actor)
-                    evaluate(client, f"/programs/{program.pk}/report-assistant/", rows, pool, infer,
-                             probe=part != "pilot")
+                    completed = evaluate(
+                        client, f"/programs/{program.pk}/report-assistant/", rows, pool, infer,
+                        probe=isinstance(part, int), stop_on_limit=part in ACCEPTANCE,
+                    )
                     transaction.set_rollback(True)
                 require(not PartnerProgram.objects.filter(pk=program.pk).exists())
+                if not completed:
+                    break
         finally:
             pool.submit(connections.close_all).result()
     account.refresh_from_db()
     charged = ReportAttempt.objects.filter(pk__in=[key(i) for i in indices], source="qa").count()
     emit("END", part=part, calls=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
-    require(charged <= len(indices) if part == "pilot" else charged == len(indices))
+    require(charged == len(indices) if isinstance(part, int) else charged <= len(indices))
     require(account.spent_microrub + account.reserved_microrub <= provider._limit())
 
 
@@ -301,6 +371,7 @@ if __name__ == "__main__":
     require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
     parts = {f"alice-100-dec26-{i}": i for i in range(1, 6)}
     parts["alice-plan-dec28-pilot"] = "pilot"
+    parts.update({f"alice-dec28-{part}": part for part in ACCEPTANCE})
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")
