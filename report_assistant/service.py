@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from partner_programs.models import PartnerProgram
 from partner_programs.permissions import active_programs
-from partner_programs.services import report_parser_v2
+from partner_programs.services import report_dialog, report_parser_v2
 from partner_programs.services.report_catalog import new_plan
 from partner_programs.services.report_output import split_output
 from partner_programs.services.report_parser import parse_message
@@ -212,7 +212,7 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                 message, previous, ctx.get("pending"), infer=infer, **options,
             )
         except InvalidProposal:
-            parsed = report_parser_v2.unsupported("invalid_plan")
+            parsed = report_dialog.unsupported("invalid_plan")
         except ReportError as error:
             if error.status != 503 or error.detail != provider.UNAVAILABLE:
                 raise
@@ -241,7 +241,7 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                 ctx.update(state=plan, ready=True, pending=None, as_file=as_file, result_id=str(attempt.pk))
             except Clarification as clarification:
                 if clarification.slot:
-                    parsed = report_parser_v2.value_clarification(plan, clarification)
+                    parsed = report_dialog.value_clarification(plan, clarification)
                     pending = parsed.pop("pending")
                     parsed.pop("plan")
                 else:

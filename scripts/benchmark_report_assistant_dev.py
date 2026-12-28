@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -23,6 +24,14 @@ def require(condition):
 
 CAP = 27_000_000
 REGRESSIONS = (33, 41, 43, 84)
+PILOT_LIMIT = 3_500_000
+PILOT = [
+    (201, ("Собери таблицу числа участников с заполненным городом, отдельно для каждого города.", None)),
+    (202, ("В этой таблице оставь только тех, кто уже с командой.", 201)),
+    (203, ("Среди участников из Москвы или Казани какой процент пока без команды? Итог нужен в Excel.", None)),
+    (204, ("Для отчета за четвертый квартал 2025 года мне нужен итог регистраций в Excel.", None)),
+    (205, ("Сколько сдач с неизвестным первоначальным кейсом было за 2025 год?", None)),
+]
 
 
 def corpus():
@@ -44,7 +53,7 @@ def key(index):
 
 def proposal(data, question):
     """Keep structured labels and verbatim evidence only, even on a bad model response."""
-    from partner_programs.services.report_parser_v2 import MODEL_CONDITION, MODEL_FIELDS
+    from partner_programs.services.report_intent import MODEL_CONDITION, MODEL_FIELDS
 
     def choice(value, options):
         return value if value in options else "?"
@@ -55,7 +64,7 @@ def proposal(data, question):
     if not isinstance(data, dict):
         return {"invalid": True}
     result = {
-        k: choice(data.get(k), MODEL_FIELDS[k]["enum"]) for k in ("intent", "metric", "measure")
+        k: choice(data.get(k), MODEL_FIELDS[k]["enum"]) for k in ("intent", "metric", "measure", "base", "boundary")
     }
     groups = data.get("group_by")
     conditions = data.get("conditions")
@@ -68,6 +77,7 @@ def proposal(data, question):
             choice(item.get("field"), MODEL_CONDITION["field"]["enum"]),
             choice(item.get("operation"), MODEL_CONDITION["operation"]["enum"]),
             [quote(word) for word in item["text"][:8]],
+            choice(item.get("scope"), MODEL_CONDITION["scope"]["enum"]),
         ] for item in conditions[:6]
         if isinstance(item, dict) and isinstance(item.get("text"), list)
     ] if isinstance(conditions, list) else None
@@ -159,7 +169,7 @@ def check_excel(client, path, report, options):
         book.close()
 
 
-def evaluate(client, url, rows, pool, infer):
+def evaluate(client, url, rows, pool, infer, *, probe=True):
     from report_assistant import provider
     from report_assistant.errors import InvalidProposal, ReportError
 
@@ -185,7 +195,7 @@ def evaluate(client, url, rows, pool, infer):
         answer = actual(data, response.status_code)
         if data.get("report"):
             answer["excel"] = check_excel(client, url, data["report"], options)
-        if not trace:
+        if probe and not trace:
             # Only the fixed synthetic corpus is eligible. Observe Alice separately
             # after scoring the API response. Never use this plan in the dialogue.
             try:
@@ -201,6 +211,7 @@ def evaluate(client, url, rows, pool, infer):
 def evaluate_batch(part):
     from django.conf import settings
     from django.db import connections, transaction
+    from django.test import override_settings
     from django.utils import timezone
     from rest_framework.test import APIClient
 
@@ -214,12 +225,19 @@ def evaluate_batch(part):
     require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
     require(provider._limit() == CAP)
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
-    questions = corpus()
-    # Part 5 reruns only the four previous refusals, outside the new sample.
-    boundaries = (1, 26, 51, 76, 101, 105)
-    require(1 <= part < len(boundaries))
-    indices = range(boundaries[part - 1], boundaries[part])
-    require(questions[indices.start - 1][1] is None)
+    if part == "pilot":
+        items = PILOT
+        indices = [index for index, _ in items]
+        require(len(indices) == len(set(indices)) == 5)
+        require(not ReportAttempt.objects.filter(pk__in=[key(i) for i in indices]).exists())
+    else:
+        questions = corpus()
+        # Part 5 reruns only the four previous refusals, outside the new sample.
+        boundaries = (1, 26, 51, 76, 101, 105)
+        require(1 <= part < len(boundaries))
+        indices = range(boundaries[part - 1], boundaries[part])
+        require(questions[indices.start - 1][1] is None)
+        items = [(i, questions[i - 1]) for i in indices]
     month = timezone.now().astimezone(MSK).date().replace(day=1)
     require(month.isoformat() == "2026-12-01")
     account = MonthlySpend.objects.get(month=month)
@@ -229,9 +247,20 @@ def evaluate_batch(part):
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
     infer = provider.infer_v2
+    if part == "pilot":
+        # Only in this one-off process, lower the provider's atomic reservation ceiling.
+        # The deployment settings and monthly ledger remain shared and unchanged.
+        ceiling = min(CAP, account.spent_microrub + PILOT_LIMIT)
+        original = infer
+
+        def limited(attempt, message, previous):
+            with override_settings(REPORT_AI_MONTHLY_RUB=Decimal(ceiling) / 10**6):
+                return original(attempt, message, previous)
+
+        infer = limited
     with ThreadPoolExecutor(max_workers=1) as pool:
         try:
-            for rows in dialogs([(i, questions[i - 1]) for i in indices]):
+            for rows in dialogs(items):
                 ids = [key(i) for i, _ in rows]
                 if ReportAttempt.objects.filter(pk__in=ids).exists():
                     # A dialogue cannot be replayed safely after a partial run.
@@ -244,7 +273,8 @@ def evaluate_batch(part):
                     program.managers.add(actor)
                     client = APIClient()
                     client.force_authenticate(actor)
-                    evaluate(client, f"/programs/{program.pk}/report-assistant/", rows, pool, infer)
+                    evaluate(client, f"/programs/{program.pk}/report-assistant/", rows, pool, infer,
+                             probe=part != "pilot")
                     transaction.set_rollback(True)
                 require(not PartnerProgram.objects.filter(pk=program.pk).exists())
         finally:
@@ -252,7 +282,7 @@ def evaluate_batch(part):
     account.refresh_from_db()
     charged = ReportAttempt.objects.filter(pk__in=[key(i) for i in indices], source="qa").count()
     emit("END", part=part, calls=charged, spent=account.spent_microrub, reserved=account.reserved_microrub)
-    require(charged == len(indices))
+    require(charged <= len(indices) if part == "pilot" else charged == len(indices))
     require(account.spent_microrub + account.reserved_microrub <= provider._limit())
 
 
@@ -270,6 +300,7 @@ def dialogs(items):
 if __name__ == "__main__":
     require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
     parts = {f"alice-100-dec26-{i}": i for i in range(1, 6)}
+    parts["alice-plan-dec28-pilot"] = "pilot"
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")

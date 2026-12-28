@@ -8,7 +8,7 @@ from .report_parser import QUOTED
 # capability checks still run on the entire remainder, including conjunctions.
 FORMAT = re.compile(
     rf"(?P<quoted>{QUOTED})|"
-    r"\b(?:(?:в\s+(?:формате\s+)?)?(?:excel|эксел[ьея]|xlsx)(?:[- ]файл)?|"
+    r"\b(?:(?:в\s+(?:формате\s+)?)?(?:excel|эксел[ьея]|xlsx)(?:[- ]файл(?:ом|е)?)?|"
     r"(?:в\s+)?файл(?:ом|е)?|выгруз(?:и(?:те)?|ить|к[ауи])|"
     r"скача(?:й(?:те)?|ть)|экспортируй(?:те)?)\b", re.I,
 )
@@ -16,7 +16,10 @@ PREFIX = re.compile(
     r"^(?:(?:а|можно|давай|пожалуйста|теперь|мне|это|этот|тот же|этот же|"
     r"сделай(?:те)?|сформируй(?:те)?|подготовь(?:те)?|пришли(?:те)?|дай(?:те)?|покажи(?:те)?|"
     r"сохрани(?:те)?|эту|этот же|ту же|сводн(?:ый|ую)|предыдущ(?:ий|ую)|"
-    r"отч[её]т|сводку|результат|для скачивания)\b[\s,.!?]*)+", re.I,
+    r"отч[её]т|сводку|результат|для скачивания|срез|скачиваемым|те же строки|хочу получить)\b[\s,.!?]*)+", re.I,
+)
+INLINE = re.compile(
+    rf"(?P<quoted>{QUOTED})|\b(?:файл|excel)\s+(?:уже\s+)?не\s+нужен\b|\bбез\s+файла\b", re.I,
 )
 SAME_VALUE = re.compile(r"с\s+(?:этим|тем\s+же)\s+(процентом|количеством|результатом)[!.?]*", re.I)
 
@@ -32,6 +35,7 @@ def split_output(message, previous=None):
         explicit = True
         return " "
 
+    message = INLINE.sub(lambda match: match[0] if match["quoted"] else " ", message)
     question = FORMAT.sub(remove_format, message)
     if not explicit:
         return message, False
