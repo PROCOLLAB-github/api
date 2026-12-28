@@ -1,5 +1,6 @@
 """Dev acceptance in the deployed container. Roll back technical events and test records."""
 
+import json
 import os
 import sys
 from collections import Counter
@@ -7,6 +8,7 @@ from datetime import datetime, time, timedelta
 from io import BytesIO
 from math import isclose
 from time import monotonic
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -31,6 +33,7 @@ def verify():
     from projects.models import Collaborator
     from report_assistant.calculations import MSK, NO_CITY
     from report_assistant.provider import ai_enabled
+    from report_assistant.tests.alice_examples import pilot_examples
     from report_assistant.tests.fixtures import control_program
 
     check(settings.REPORT_ASSISTANT_ENABLED, "The assistant is disabled")
@@ -198,6 +201,16 @@ def verify():
                     "City share grouping",
                 )
                 sys.stdout.write(f"{mode}: city share, follow-up, grouping and numeric Excel verified\n")
+                # The outer override removes the real API key. Replace only the completion
+                # transport to exercise schema parsing, validation, calculation and downloads.
+                prior = None
+                with patch("report_assistant.provider.ai_enabled", return_value=True):
+                    for question, follow_up, proposal, expected in pilot_examples():
+                        with patch("report_assistant.provider._complete", return_value=json.dumps(proposal)) as model:
+                            report, prior = ask(program, question, prior if follow_up else None)
+                        model.assert_called_once()
+                        check(all(report[k] == value for k, value in expected.items()), "Pilot replay differs")
+                sys.stdout.write(f"{mode}: five simulated Alice proposals and Excel checked, no provider calls\n")
             program.managers.remove(actor)
             url = f"/programs/{program.pk}/report-assistant/{cases['id']}/excel/"
             check(client.get(url, **options).status_code == 403, "Revoked access")

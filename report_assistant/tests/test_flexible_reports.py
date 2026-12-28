@@ -10,8 +10,8 @@ from partner_programs.models import PartnerProgramUserProfile
 from partner_programs.tests.helpers import create_program_member, create_user
 from report_assistant import service
 
+from .alice_examples import condition, proposal as model_reply
 from .fixtures import DEC20, control_program
-from .test_alice_plans import condition, proposal as model_reply
 from .test_provider import completion
 
 
