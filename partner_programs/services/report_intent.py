@@ -62,8 +62,9 @@ eq — одно имя города или кейса, in — несколько
 team: with или without. city и original_case: present — заполнено, missing — явно пусто.
 Неизвестный первоначальный кейс — только original_case unknown, отличается от отсутствия кейса.
 scope=selection для обычного отбора и числителя доли. scope=base только для условий знаменателя
-(«среди ...», «от ...»). Допускается одно поле и в base, и в selection. base=all только от всех
-без условий, previous от предыдущей выборки («из них»), ask если основание неясно, иначе "".
+(«среди ...», «от ...»). Допускается одно поле и в base, и в selection. Для количества и при
+наличии scope=base ставь base="". Для доли от всех без условий base=all, от предыдущей выборки
+(«из них») previous, при неоднозначности ask, иначе "".
 Примеры условий:
 «Какой процент среди казанцев пока не нашел команду?» — metric=participants, measure=share,
 conditions=[{"field":"city","operation":"eq","scope":"base","text":["казанцев"]},
@@ -115,11 +116,30 @@ def _quoted(text, message):
     return bool(text.strip() and re.search(r"(?<!\w)" + re.escape(text) + r"(?!\w)", message, re.I))
 
 
+def _fixed_predicate(field, op, message):
+    """Prove a fixed flag directly from the question. Never reconstruct names or literal values."""
+    plain = key(re.sub(v1.QUOTED, "", message))
+    if re.search(r"\b(?:не|нет|кроме|исключ\w*|без)\b", plain):
+        return None
+    if field == "city" and op == "present" and re.search(
+        r"\b(?:(?:заполненн|указанн)\w*\s+город\w*|город\s+(?:заполнен|указан))\b", plain,
+    ):
+        return [field, "present", None]
+    if field == "original_case" and op == "unknown" and re.search(
+        r"\b(?:неизвестн\w*\s+(?:(?:первоначальн|исходн)\w*\s+)?кейс\w*|кейс\s+неизвестен)\b", plain,
+    ):
+        return [field, "eq", UNKNOWN_ORIGINAL_CASE]
+    return None
+
+
 def _condition(item, message):
     field, op, texts = item["field"], item["operation"], item["text"]
-    if any(not _quoted(text, message) for text in texts):
-        raise ValueError
     if op not in ("in", "not_in") and len(texts) != 1:
+        raise ValueError
+    fixed = _fixed_predicate(field, op, message)
+    if fixed:
+        return fixed
+    if any(not _quoted(text, message) for text in texts):
         raise ValueError
     quote = key(texts[0])
     if field == "team":
@@ -232,10 +252,6 @@ def _check_evidence(raw, message, metric, terms):
     exclusion = re.search(r"\b(?:кроме|исключ\w*|вне|за\s+вычетом|не\s+из)\b(?!\s+команды)", plain)
     if bool(exclusion) != any(term[1] == "not_in" for term in terms):
         raise ValueError
-    if "share" == raw["measure"] and raw["base"] == "all" and not re.search(
-        r"\b(?:все\w*|общ\w*|программ\w*|целом|суммарн\w*)\b", plain,
-    ):
-        raise ValueError
     for group, pattern in v1.GROUP_PATTERNS.items():
         name = "original_case" if group == "case" else group
         if re.search(pattern, plain) and name not in groups and not (
@@ -248,6 +264,18 @@ def _check_evidence(raw, message, metric, terms):
     if re.search(r"\b(?:или|либо)\b", plain) and len({term[0] for term in terms}) > 1:
         if not any(term[1] in ("in", "not_in") for term in terms):
             raise ValueError
+
+
+def _normalize_base(raw, plain):
+    # Alice often fills "all" as a default even on counts. It may only reset a
+    # previous denominator for an explicit share of the entire population.
+    if raw["base"] != "all":
+        return raw
+    if raw["measure"] != "share" or any(item["scope"] == "base" for item in raw["conditions"]) or not re.search(
+        r"\b(?:все\w*|общ\w*|программ\w*|целом|суммарн\w*)\b", plain,
+    ):
+        return {**raw, "base": ""}
+    return raw
 
 
 def _apply(raw, plan, message, switched):
@@ -315,6 +343,7 @@ def interpret(message, previous, infer, *, today, years, competitive):
             return dialog.result("clarify", message="Уточните, что посчитать и какие условия применить.")
         if raw["intent"] == "period":
             return dialog.result("clarify", message="Укажите начало и конец периода по московскому времени.")
+        raw = _normalize_base(raw, plain)
         explicit = _explicit_metrics(plain)
         if previous.get("metric") == "participants" and not raw["metric"] and explicit == {"registrations"}:
             if re.search(r"\b(?:дням|датам)\s+регистрации\b", plain):

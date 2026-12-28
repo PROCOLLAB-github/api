@@ -13,19 +13,9 @@ from partner_programs.tests.helpers import create_user
 from report_assistant import service
 from report_assistant.errors import ReportError
 
+from .alice_examples import condition, pilot_examples, proposal
 from .fixtures import control_program
 from .test_provider import completion
-
-
-def proposal(metric="participants", **changes):
-    return {
-        "intent": "report", "metric": metric, "period": "", "boundary": "",
-        "measure": "", "group_by": [], "conditions": [], "base": "", "clear": [], **changes,
-    }
-
-
-def condition(field, operation, *text, scope="selection"):
-    return {"field": field, "operation": operation, "text": list(text), "scope": scope}
 
 
 def parse(question, answer, previous=None, **options):
@@ -86,6 +76,11 @@ class AlicePlanTests(SimpleTestCase):
             ("Участники", proposal(group_by=["city", "city"])),
             ("Участники", proposal(group_by=["team"])),
             ("Участники из Москвы", proposal(conditions=[condition("city", "not_in", "Москвы")])),
+            ("Участники без города", proposal(conditions=[condition("city", "present", "город заполнен")])),
+            ("Участники с городом", proposal(conditions=[condition("city", "present", "город заполнен")])),
+            ("Сдачи без кейса", proposal("submissions", conditions=[condition(
+                "original_case", "unknown", "неизвестный кейс",
+            )])),
             ("Участники", proposal(conditions=[None])),
             ("Участники", proposal(conditions=[condition("city", "eq", "Москва")])),
             ("Участники из Москвы или Казани", proposal(conditions=[condition("city", "eq", "Москвы")])),
@@ -110,6 +105,18 @@ class AlicePlanTests(SimpleTestCase):
             self.assertEqual(split_output(text), ("", True))
         self.assertFalse(split_output("Теперь по дням, файл уже не нужен.")[1])
         self.assertIn("Казань", split_output("Тот же срез в Excel, только Казань")[0])
+
+    def test_default_all_is_not_a_request_to_drop_prior_conditions(self):
+        city = condition("city", "eq", "Москвы")
+        previous = parse("Участники из Москвы", proposal(conditions=[city]))["plan"]
+        second = parse("Из них какой процент без команды?", proposal(
+            "", measure="share", base="all", conditions=[condition("team", "without", "без команды")],
+        ), previous)
+        self.assertEqual(second["plan"]["filters"], [["city", "eq", "Москва"]])
+        self.assertEqual(second["plan"]["subset"], [["team", "eq", "without"]])
+        third = parse("Только количество", proposal("", base="all", measure="count"), second["plan"])
+        self.assertEqual(third["plan"]["filters"], second["plan"]["filters"])
+        self.assertEqual(third["plan"]["subset"], second["plan"]["subset"])
 
     def test_sensitive_requests_do_not_reach_provider(self):
         with patch("report_assistant.provider.ai_enabled", return_value=True), patch(
@@ -148,6 +155,14 @@ class AliceServiceTests(TestCase):
         post.assert_called_once()
         self.sent = json.loads(post.call_args.kwargs["json"]["messages"][1]["text"])
         return response
+
+    def test_bounded_dev_pilot_without_provider_access(self):
+        previous = None
+        for message, follow_up, raw, expected in pilot_examples():
+            with self.subTest(message=message):
+                previous = self.ask(message, raw, previous if follow_up else None)
+                self.assertEqual(previous["kind"], "report")
+                self.assertEqual({key: previous["report"][key] for key in expected}, expected)
 
     def test_revocation_during_model_call(self):
         def revoke(*args):
