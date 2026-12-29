@@ -26,6 +26,84 @@ def parse(question, answer, previous=None, **options):
 
 
 class AlicePlanTests(SimpleTestCase):
+    def test_calendar_alone_cannot_choose_population_or_replace_a_boundary(self):
+        response = parse("За май 2025 сколько получилось всего?", proposal(period="май 2025"))
+        self.assertEqual(response["slot"], "metric")
+        self.assertEqual(response["pending"]["plan"]["end"], "2025-05-31")
+        prior = parse("Участники за май 2025", proposal(period="май 2025"))["plan"]
+        for wording, raw in (
+            ("Продли период по 4 июня 2025", proposal(period="4 июня 2025")),
+            ("Продли период по 4 июня 2025", proposal(period="4 июня 2025", boundary="start")),
+            ("Сколько участников за день до 4 июня 2025?", proposal(period="4 июня 2025")),
+            ("Сколько из них зарегистрировалось в мае 2025?", proposal("registrations", period="мае 2025")),
+        ):
+            with self.subTest(wording=wording):
+                self.assertNotEqual(parse(wording, raw, prior)["kind"], "report")
+
+    def test_reference_requires_a_resolved_selection(self):
+        for wording in (
+            "Покажи этих ребят по городам", "А доля среди них?", "Разложи оставшиеся работы по кейсам",
+            "Новый запрос. Покажи этих участников по дням",
+        ):
+            with self.subTest(wording=wording):
+                infer = Mock(return_value=proposal())
+                reply = parser.parse_message(
+                    wording, {}, None, today=date.today(), years=[2025], competitive=True, infer=infer,
+                )
+                self.assertEqual(reply["kind"], "clarify")
+                infer.assert_not_called()
+
+    def test_named_metric_overrides_only_redundant_metric_question(self):
+        for message, raw, expected in (
+            ("Сколько человек указали город, но не нашли команду?", proposal(
+                intent="metric", measure="share", conditions=[
+                    condition("city", "present", "", scope="base"), condition("team", "without", ""),
+                ],
+            ), [["city", "present", None], ["team", "eq", "without"]]),
+            ("У скольких людей пустое поле «Город»?", proposal(
+                intent="metric", conditions=[condition("city", "missing", "")],
+            ), [["city", "missing", None]]),
+        ):
+            plan = parse(message, raw)["plan"]
+            self.assertEqual(plan["filters"], expected)
+            self.assertEqual(plan["measures"], ["count"])
+        for message, raw in (
+            ("Сколько людей указали город?", proposal(intent="metric")),
+            ("Сколько людей из Казани?", proposal(intent="metric", conditions=[condition("city", "eq", "")])),
+            ("Сколько людей с командой?", proposal(intent="metric", conditions=[condition("team", "without", "")])),
+            ("Сколько сдач по кейсу «Бета»?", proposal("submissions", conditions=[
+                condition("original_case", "eq", ""),
+            ])),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(parse(message, raw)["kind"], "unsupported")
+
+    def test_spurious_filters_only_on_complete_aggregates(self):
+        raw = proposal(group_by=["team"], conditions=[condition("team", "with", ""), condition("team", "without", "")])
+        plan = parse("Количество участников по наличию команды", raw)["plan"]
+        self.assertEqual((plan["group_by"], plan["filters"]), ("team", []))
+        self.assertNotEqual(parse("Количество участников из Казани по наличию команды", raw)["kind"], "report")
+        previous = parse("Регистрации за март 2024", proposal("registrations", period="март 2024"))["plan"]
+        updated = parse("Продли период по 2 апреля 2024", proposal(
+            "", intent="period", boundary="end", period="по 2 апреля 2024",
+        ), previous)["plan"]
+        self.assertEqual((updated["start"], updated["end"]), ("2024-03-01", "2024-04-02"))
+        prior = parse("Сколько регистраций за день до 1 марта 2024?", proposal(
+            "registrations", period="за день до 1 марта 2024", boundary="end",
+        ))["plan"]
+        self.assertEqual((prior["start"], prior["end"]), ("2024-02-29", "2024-02-29"))
+
+    def test_same_case_requires_single_selection_and_matching_period(self):
+        raw = proposal("submissions", period="февраль 2024", conditions=[
+            condition("original_case", "eq", "Бета"),
+        ])
+        prior = parse("Сдачи по кейсу «Бета» за февраль 2024", raw)["plan"]
+        message = "Доля работ по этому кейсу от всех решений за тот же месяц?"
+        plan = parse(message, proposal("submissions"), prior)["plan"]
+        self.assertEqual((plan["filters"], plan["subset"]), ([], [["original_case", "eq", "Бета"]]))
+        for change in ({"end": "2024-02-20"}, {"filters": []}):
+            self.assertEqual(parse(message, proposal("submissions"), {**prior, **change})["kind"], "clarify")
+
     def test_dec26_supported_initial_questions_reach_model_or_clarification(self):
         path = Path(__file__).resolve().parents[2] / "scripts/report_questions_dec26.json"
         questions = json.loads(path.read_text(encoding="utf-8"))
@@ -163,6 +241,51 @@ class AliceServiceTests(TestCase):
                 previous = self.ask(message, raw, previous if follow_up else None)
                 self.assertEqual(previous["kind"], "report")
                 self.assertEqual({key: previous["report"][key] for key in expected}, expected)
+
+    def follow(self, message, previous=None):
+        with patch("report_assistant.provider.infer_v2") as infer:
+            response = service.ask(self.manager, self.program.pk, {
+                "message": message, "context": previous and previous["context"],
+            }, "admin")
+        infer.assert_not_called()
+        return response
+
+    def test_metric_answer_retains_period_and_format_even_after_a_reference(self):
+        start = self.follow("Выгрузи в Excel сколько всего было за ноябрь 2025?")
+        self.assertEqual(start["slot"], "metric")
+        unresolved = self.follow("А этих по городам?", start)
+        self.assertEqual(unresolved["slot"], "metric")
+        report = self.follow("Меня интересуют регистрации.", unresolved)["report"]
+        self.assertEqual((report["total"], report["presentation"]), (0, "file"))
+        self.assertEqual(report["period"], "01.11.2025 – 30.11.2025 (МСК)")
+
+    def test_typed_replacement_and_previous_denominator(self):
+        prior = self.ask("Сколько человек из Казани?", proposal(
+            intent="metric", conditions=[condition("city", "eq", "Казани", scope="base")],
+        ))
+        self.assertEqual(prior["report"]["total"], 12)
+        second = self.follow("Теперь для Москвы вместо Казани", prior)
+        fraction = self.follow("Какой процент из них состоит в команде?", second)
+        self.assertEqual(fraction["report"]["count_label"], "61 из 76 участников")
+        wrong = self.follow("Для Москвы вместо Екатеринбурга", prior)
+        self.assertEqual(wrong["kind"], "clarify")
+        for message in ("Покажи этих ребят по городам", "Скачай эти данные в Excel"):
+            self.assertEqual(self.follow(message, wrong)["kind"], "clarify")
+
+    def test_selection_group_and_file_keep_identical_rows(self):
+        first = self.ask("Сколько разных людей зарегистрировалось?", proposal(intent="metric"))
+        second = self.follow("Из них сколько еще не вошли ни в одну команду?", first)
+        third = self.follow("Покажи этих ребят по городам", second)
+        self.assertEqual(sorted(row[1] for row in third["report"]["rows"]), [7, 12, 15])
+        for message in ("Сохрани последнюю таблицу в Excel, пожалуйста.", "Мне бы это файлом Excel."):
+            exported = self.follow(message, third)["report"]
+            self.assertEqual(exported["presentation"], "file")
+            for key in ("rows", "total", "generated_at", "expires_at"):
+                self.assertEqual(exported[key], third["report"][key])
+        self.program.managers.remove(self.manager)
+        with self.assertRaises(ReportError) as caught:
+            self.follow("Скачай эти данные в Excel", third)
+        self.assertEqual(caught.exception.status, 403)
 
     def test_revocation_during_model_call(self):
         def revoke(*args):

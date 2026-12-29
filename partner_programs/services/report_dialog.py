@@ -3,7 +3,7 @@
 import re
 from copy import deepcopy
 
-from .report_catalog import DIMENSIONS, METRICS, validate_plan
+from .report_catalog import DIMENSIONS, METRICS, new_plan, validate_plan
 from .report_values import city_name, city_origin, condition_label, key
 
 
@@ -37,6 +37,23 @@ def value_clarification(plan, error):
                    replacing=error.replacing)
 
 
+def ask_metric(options, competitive, metrics=()):
+    plan = new_plan(None)
+    choices = [[item.title, name] for name, item in METRICS.items()
+               if (not metrics or name in metrics) and (competitive or not item.competitive_only)]
+    remaining = []
+    if options and len(options) == 1:
+        plan["start"], plan["end"] = next(iter(options.values()))
+    elif options:
+        remaining.append(year_question(options))
+    return pending("metric", plan, "Что посчитать за этот период?" if options else "Что посчитать?",
+                   choices, remaining=remaining)
+
+
+def year_question(options):
+    return ["period", "За какой год показать отчет?", [[str(year), list(dates)] for year, dates in options.items()]]
+
+
 def replace(plan, term, scope=None):
     field = term[0]
     target = scope
@@ -64,6 +81,12 @@ def choose(message, pending):
     plain = re.sub(r"^(?:(?:только|город|кейс)\s+)+", "", plain)
     plain = plain.strip(" «»\"")
     slot, plan = pending["slot"], deepcopy(pending["plan"])
+    if slot == "metric":
+        plain = re.sub(r"^(?:(?:меня\s+)?интересу\w*|нужн\w*|посчитай(?:те)?|давай(?:те)?)\s+", "", plain)
+        plain = re.sub(r",?\s+пожалуйста$", "", plain)
+        for _, name in pending["options"]:
+            if re.fullmatch(METRICS[name].aliases, plain):
+                return {**plan, "metric": name}
     for label, value in pending["options"]:
         generic = key(label).rstrip(".")
         # A typed answer may name the base with or without the preposition shown on the button.
@@ -139,8 +162,7 @@ def resolve(plan, previous, options, groups, *, competitive, switched, ambiguous
         if not options:
             return unsupported("unavailable")
         if len(options) > 1:
-            questions.append(["period", "За какой год показать отчет?",
-                              [[str(year), list(dates)] for year, dates in options.items()]])
+            questions.append(year_question(options))
         else:
             plan["start"], plan["end"] = next(iter(options.values()))
     if switched and previous.get("start") and options is None:

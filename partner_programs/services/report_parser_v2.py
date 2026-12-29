@@ -1,14 +1,16 @@
 """Route safe requests to Alice, retaining a standalone local parser for offline use."""
 
 import re
+from calendar import monthrange
 from copy import deepcopy
+from datetime import date
 
 from . import report_dialog as dialog
 from . import report_intent
 from . import report_parser as v1
 from .report_dialog import unsupported
 from .report_catalog import DIMENSIONS, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
-from .report_language import PERIOD_MENTION, looks_temporal, period_options
+from .report_language import PERIOD_MENTION, calendar_options, looks_temporal, period_options
 from .report_values import CITY_PATTERN, city_name, key
 
 GROUPS = {
@@ -22,6 +24,7 @@ GROUPS["original_case"] += (
 )
 TEAM_WITHOUT = v1.TEAM_WITHOUT + (
     r"|\b(?:не\s+(?:вход\w*|состо\w*)\s+в\s+команд\w*|вне\s+команды|"
+    r"не\s+(?:вош\w*|вступил\w*)\s+(?:ни\s+)?в\s+(?:одну\s+)?команду|"
     r"не\s+име(?:ет|ют)\s+команды|нет\s+команды)\b"
 )
 TEAM_WITH = v1.TEAM_WITH + (
@@ -48,6 +51,10 @@ ALL_BASE = (
     r"всех\s+участник\w*\s+программ\w*)\b"
 )
 AMONG_PRIOR = r"\b(?:из|среди)\s+(?:них|этих|отобранных)\b"
+REFERENCE = re.compile(
+    rf"{AMONG_PRIOR}|\b(?:они|этих|оставши\w*|отобранн\w*|предыдущ\w*|те\s+же|тех\s+же|"
+    r"такой\s+же|тот\s+же|по\s+этому\s+кейсу|вместо|продли\w*\s+период)\b"
+)
 FIELD_RESETS = {
     "city": r"\b(?:все\s+города|без\s+фильтра\s+по\s+городу|независимо\s+от\s+город\w*)\b",
     "team": r"\b(?:независимо\s+от\s+команды|без\s+фильтра\s+по\s+команде)\b",
@@ -363,6 +370,91 @@ def _apply(previous, metric, terms, resets, measure, groups, plain):
     return plan, switched, ambiguous
 
 
+def _case_share(plain, previous, competitive):
+    match = re.fullmatch(
+        r"(?:а )?(?:доля|процент) (?:работ|сдач|решений) по этому кейсу от всех "
+        r"(?:сданных )?(?:работ|сдач|решений)(?: за тот же (месяц|период|день))?", plain.strip(" .?!"),
+    )
+    if not match:
+        return None
+    terms = previous["filters"] + previous["subset"]
+    if len(terms) != 1 or terms[0][:2] != ["original_case", "eq"] or terms[0][2] == UNKNOWN_ORIGINAL_CASE:
+        return dialog.result("clarify", message="Для какого кейса посчитать долю?")
+    start, end = previous["start"], previous["end"]
+    if match[1] == "месяц" and start:
+        first = date.fromisoformat(start)
+        if first.day != 1 or first.replace(day=monthrange(first.year, first.month)[1]).isoformat() != end:
+            return dialog.result("clarify", message="Укажите месяц и год для расчета доли.")
+    if match[1] and (not start or (match[1] == "день" and start != end)):
+        return dialog.result("clarify", message="За какой период посчитать долю?")
+    plan = deepcopy(previous)
+    plan.update(measures=["count", "share"], filters=[], subset=terms, group_by=None)
+    return dialog.finish(plan, competitive)
+
+
+def _context_action(plain, previous, competitive):
+    """Only complete commands on a known selection. Free text still goes to Alice."""
+    metric = previous["metric"]
+    if metric == "submissions" and "по этому кейсу" in plain:
+        return _case_share(plain, previous, competitive)
+    if "вместо" in plain and re.search(CITY_PATTERN, plain):
+        replacement = re.fullmatch(
+            rf"(?:а )?(?:теперь )?(?:такой же (?:подсчет|отчет) )?(?:для |из )?"
+            rf"({CITY_PATTERN}) вместо ({CITY_PATTERN})", plain.strip(" .?!"),
+        )
+        plan = deepcopy(previous)
+        cities = [term for term in plan["filters"] + plan["subset"] if term[0] == "city"]
+        if not replacement or len(cities) != 1 or cities[0][1:] != ["eq", city_name(replacement[2])]:
+            return dialog.result("clarify", message="Какой город оставить в отчете?")
+        cities[0][2] = city_name(replacement[1])
+        return dialog.finish(plan, competitive)
+    obs = Observation(plain)
+    if obs.take(AMONG_PRIOR) and metric == "participants":
+        share = bool(obs.take(SHARE))
+        _fixed(obs)
+        if len(obs.terms) == 1 and obs.terms[0][0][0] == "team" and not _unread(obs):
+            term = obs.terms[0][0]
+            plan = deepcopy(previous)
+            population = plan["filters"] + plan["subset"]
+            if any(item[0] == "team" for item in population):
+                return dialog.result("clarify", message="Сохранить прежнее условие по команде или заменить его?")
+            plan["filters"], plan["subset"] = population, [term]
+            plan["measures"] = ["count", "share"] if share else ["count"]
+            return dialog.finish(plan, competitive)
+
+    obs = Observation(plain)
+    groups = [name for name, pattern in GROUPS.items() if obs.take(pattern)]
+    if not groups and obs.take(r"\b(?:за|на)\s+каждый\s+день\b"):
+        groups = ["day"]
+    if len(groups) != 1:
+        return None
+    obs.take(r"\b(?:разложи|увидеть|те\s+же|тех\s+же|оставши\w*|отобранн\w*)\b")
+    if metric == "participants":
+        obs.take(r"\bребят\w*\b")
+    obs.take(rf"\b(?:{METRICS[metric].aliases})\b")
+    obs.take(r"\b(?:покаж\w*|разбей|сгруппируй|этих|хочу|отдельно|теперь|а|пожалуйста)\b")
+    if re.search(r"[\w%]", obs.mask):
+        return None
+    return dialog.resolve(
+        deepcopy(previous), previous, None, groups, competitive=competitive, switched=False,
+        ambiguous=False, has_terms=True,
+    )
+
+
+def _generic_count(plain, today, years, competitive):
+    # A period does not identify a population. Keep it through the answer to the metric question.
+    match = re.fullmatch(
+        r"(?:сколько|посчитай(?:те)?|покажи(?:те)?\s+итог|какое\s+количество)"
+        r"(?:\s+(?:у нас|всего|было|в программе|за период))*"
+        r"(?:\s+(?:за|в|на)\s+(.+))?", plain.strip(" .!?"),
+    )
+    if match:
+        options = calendar_options(match[1], today, years) if match[1] else None
+        if options != {}:
+            return dialog.ask_metric(options, competitive)
+    return None
+
+
 def parse_message(message, previous, pending, *, today, years, competitive, infer=None, as_file=False):
     message = message.strip()
     if not 1 <= len(message) <= LIMIT:
@@ -387,16 +479,35 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
         if pending.get("as_file"):
             answer["as_file"] = True
         return answer
+    plain = key(unquoted)
+    if re.match(r"^новый\s+запрос\b", plain):
+        previous = {}
+        pending = None
+        plain = re.sub(r"^новый\s+запрос\b[\s:,.]*", "", plain)
+    refers_to_previous = bool(REFERENCE.search(plain))
+    if refers_to_previous:
+        if pending:
+            return dialog.result(
+                "clarify", pending=pending, message="Сначала уточните условия предыдущего отчета.",
+                choices=[item[0] for item in pending["options"]], slot=pending["slot"],
+            )
+        if not previous:
+            return dialog.result("clarify", message="Какая группа нужна? Сначала укажите, кого или что посчитать.")
+        if unquoted == message:
+            action = _context_action(plain, previous, competitive)
+            if action:
+                return action
+    if not previous:
+        question = _generic_count(plain, today, years, competitive)
+        if question:
+            return question
+    message = _metric_spellings(message)
     if infer:
         return report_intent.interpret(
             message, previous, infer, today=today, years=years, competitive=competitive,
+            refers_to_previous=refers_to_previous,
         )
-    message = _metric_spellings(message)
-    plain = message.lower().replace("ё", "е")
-    if re.match(r"^новый\s+запрос\b", plain):
-        previous = {}
-    if not previous and re.search(r"\b(?:они|из\s+них|среди\s+них)\b", plain):
-        return dialog.result("clarify", message="Уточните, о какой группе идет речь.")
+    plain = key(message)
     try:
         obs, period, groups, measure, resets, metrics, terms = _prepare(message, previous)
     except ValueError:
@@ -404,23 +515,17 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
     if len(metrics) > 1:
         if terms or groups or resets:
             return unsupported("unavailable")
-        selected = new_plan(None)
-        choices = [[definition.title, metric] for metric, definition in METRICS.items() if metric in metrics]
-        if period:
-            options = period_options(period, today, years)
-            if len(options) != 1:
-                return unsupported("unavailable")
-            selected["start"], selected["end"] = next(iter(options.values()))
-        return dialog.pending("metric", selected, "Выберите один показатель для отчета.", choices)
+        options = period_options(period, today, years) if period else None
+        if options == {}:
+            return unsupported("unavailable")
+        return dialog.ask_metric(options, competitive, metrics)
     metric = next(iter(metrics), previous.get("metric"))
+    if refers_to_previous and (resets or metric != previous["metric"]):
+        return dialog.result("clarify", message="Сохранить прежнюю выборку или начать новый отчет?")
     if not metric and period and not (terms or groups or resets or measure or _unread(obs)):
         options = period_options(period, today, years)
-        if len(options) == 1 and ASK.search(plain):
-            selected = new_plan(None)
-            selected["start"], selected["end"] = next(iter(options.values()))
-            choices = [[item.title, name] for name, item in METRICS.items()
-                       if competitive or not item.competitive_only]
-            return dialog.pending("metric", selected, "Что посчитать за этот период?", choices)
+        if options and ASK.search(plain):
+            return dialog.ask_metric(options, competitive)
     if not metric or not (
         as_file or previous or ASK.search(plain) or (metrics and groups)
     ):
