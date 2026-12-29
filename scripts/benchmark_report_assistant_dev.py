@@ -107,6 +107,45 @@ def key(index):
     return uuid5(NAMESPACE_URL, f"procollab-dev/assistant-evaluation/2026-12-26/{index}")
 
 
+def reconcile_dec28():
+    """One audited Dev adjustment, never inferred automatically from timeout or grant credit."""
+    from datetime import date, datetime, timedelta
+
+    from django.db import transaction
+    from django.utils import timezone
+    from report_assistant import provider
+    from report_assistant.calculations import MSK
+    from report_assistant.models import MonthlySpend, ReportAttempt
+
+    # 28 Dec MSK, Alice Flash, one-day Yandex Billing CSV exported 29 Dec at 19:23 UTC.
+    # Before grant credit: 4.548k in + 0.519k out = RUB 0.558600.
+    # The seven replies with usage explain both lines in full.
+    known = (201, 202, 203, 204, 205, 1202, 1204)
+    held = {1201: 1_482_200, 1203: 1_479_900, 1205: 1_471_000}
+    start = datetime(2026, 12, 28, tzinfo=MSK)
+    require(provider._limit() == CAP and timezone.now().astimezone(MSK).date() > start.date())
+    with transaction.atomic():
+        ledger = MonthlySpend.objects.select_for_update().get(month=date(2026, 12, 1))
+        require(ledger.spent_microrub == 25_634_700 and ledger.reserved_microrub == 0)
+        attempts = ReportAttempt.objects.select_for_update().filter(
+            source="qa", scenario=key(0), kind="qa", created_at__gte=start, created_at__lt=start + timedelta(days=1),
+        )
+        replies = list(attempts.filter(id__in=[key(i) for i in known], cost_uncertain=False))
+        require(len(replies) == len(known))
+        require(sum(row.input_tokens for row in replies) == 4548)
+        require(sum(row.output_tokens for row in replies) == 519)
+        require(sum(row.cost_microrub for row in replies) == 558_600)
+        for index, value in held.items():
+            changed = attempts.filter(
+                pk=key(index), cost_uncertain=True, input_tokens=0, output_tokens=0, cost_microrub=value,
+            ).update(kind="qa_reconciled", cost_uncertain=False, cost_microrub=0)
+            require(changed == 1)
+        ledger.spent_microrub -= sum(held.values())
+        require(ledger.spent_microrub == 21_201_600)
+        ledger.save(update_fields=["spent_microrub"])
+    emit("RECONCILED", before=25_634_700, released=held, spent=ledger.spent_microrub, cap=CAP)
+
+
 def proposal(data, question):
     """Keep structured labels and verbatim evidence only, even on a bad model response."""
     from partner_programs.services.report_intent import MODEL_CONDITION, MODEL_FIELDS
@@ -162,6 +201,9 @@ def consume(index, path, infer, message, previous, trace):
         return raw
     except ReportError as error:
         trace["failure"] = error.status
+        if error.__context__ is not None:
+            # Only a type, never the exception message or URL.
+            trace["cause"] = type(error.__context__).__name__
         raise
     except InvalidProposal:
         trace["failure"] = "schema"
@@ -287,6 +329,15 @@ def evaluate_batch(part):
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
     if part == "pilot" or part in ACCEPTANCE:
         items = PILOT if part == "pilot" else ACCEPTANCE[part]
+        if part == "fresh1" and ReportAttempt.objects.filter(pk=key(301)).exists():
+            # One rejected reservation, zero provider calls. Preserve the refusal and use
+            # a single new meter id, leaving the other 24 one-time guards unchanged.
+            require(ReportAttempt.objects.filter(
+                pk=key(301), scenario=key(0), source="qa", kind="qa", cost_uncertain=False,
+                cost_microrub=0, input_tokens=0, output_tokens=0,
+            ).exists())
+            require(ReportAttempt.objects.filter(pk=key(1201), kind="qa_reconciled").exists())
+            items = [(1301, items[0][1]), (302, (items[1][1][0], 1301)), *items[2:]]
         indices = [index for index, _ in items]
         expected = 5 if part in ("pilot", "repeat") else 25
         require(len(indices) == len(set(indices)) == expected)
@@ -371,6 +422,7 @@ if __name__ == "__main__":
     require(os.environ.get("VERIFY_PHASE") == "benchmark_report_assistant")
     parts = {f"alice-100-dec26-{i}": i for i in range(1, 6)}
     parts["alice-plan-dec28-pilot"] = "pilot"
+    parts["alice-dec29-reconcile"] = "reconcile"
     parts.update({f"alice-dec28-{part}": part for part in ACCEPTANCE})
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
@@ -378,4 +430,7 @@ if __name__ == "__main__":
     import django
 
     django.setup()
-    evaluate_batch(parts[selected])
+    if parts[selected] == "reconcile":
+        reconcile_dec28()
+    else:
+        evaluate_batch(parts[selected])
