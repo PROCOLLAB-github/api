@@ -182,6 +182,10 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
     if refresh:
         as_file = ctx.get("as_file", False)
     file_only = as_file and not message and not refresh
+    if not refresh and ctx.get("unresolved"):
+        # A failed edit must not make "these people" or "this file" point to
+        # an older, broader result. Its explicit refresh remains available.
+        previous = {}
     if refresh or file_only:
         if file_only and ctx.get("pending"):
             pending = ctx["pending"]
@@ -191,7 +195,7 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                 "choices": [item[0] for item in pending["options"]], "slot": pending["slot"],
                 "context": signing.dumps(ctx, salt=SALT, compress=True),
             }
-        if not ctx["ready"]:
+        if not ctx["ready"] or not previous:
             if file_only:
                 return {
                     "kind": "clarify", "message": "Что выгрузить в Excel?", "context": None,
@@ -246,6 +250,7 @@ def _answer_v2(user, program, payload, ctx, now, attempt, message):
                     parsed.pop("plan")
                 else:
                     parsed.update(kind="clarify", message=str(clarification), choices=clarification.choices)
+    ctx["unresolved"] = parsed["kind"] != "report"
     if parsed["kind"] == "clarify":
         if pending and as_file:
             pending["as_file"] = True

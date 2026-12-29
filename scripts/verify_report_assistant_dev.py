@@ -33,7 +33,7 @@ def verify():
     from projects.models import Collaborator
     from report_assistant.calculations import MSK, NO_CITY
     from report_assistant.provider import ai_enabled
-    from report_assistant.tests.alice_examples import pilot_examples
+    from report_assistant.tests.alice_examples import pilot_examples, proposal as model_reply
     from report_assistant.tests.fixtures import control_program
 
     check(settings.REPORT_ASSISTANT_ENABLED, "The assistant is disabled")
@@ -211,6 +211,27 @@ def verify():
                         model.assert_called_once()
                         check(all(report[k] == value for k, value in expected.items()), "Pilot replay differs")
                 sys.stdout.write(f"{mode}: five simulated Alice proposals and Excel checked, no provider calls\n")
+                with patch("report_assistant.provider.ai_enabled", return_value=True), patch(
+                    "report_assistant.provider._complete", return_value=json.dumps(model_reply(intent="metric")),
+                ) as model:
+                    _, prior = ask(program, "Сколько разных людей зарегистрировалось?")
+                    _, prior = ask(program, "Из них сколько еще не вошли ни в одну команду?", prior)
+                    grouped, prior = ask(program, "Покажи этих ребят по городам", prior)
+                    attached, _ = ask(program, "Сохрани последнюю таблицу в Excel, пожалуйста.", prior)
+                    check(grouped["total"] == 34 and sorted(row[1] for row in grouped["rows"]) == [7, 12, 15],
+                          "Lost prior selection")
+                    check(attached["rows"] == grouped["rows"] and attached["presentation"] == "file",
+                          "Unexpected workbook snapshot")
+                    unclear = client.post(
+                        f"/programs/{program.pk}/report-assistant/",
+                        {"message": "Сколько всего было за ноябрь 2025 года?"}, format="json", **options,
+                    )
+                    check(unclear.status_code == 200 and unclear.data.get("slot") == "metric", "Expected metric choice")
+                    selected, _ = ask(program, "Интересуют регистрации.", unclear.data["context"])
+                    check(selected["total"] == 0 and selected["period"] == "01.11.2025 – 30.11.2025 (МСК)",
+                          "Lost pending period")
+                    model.assert_called_once()
+                sys.stdout.write(f"{mode}: dialog selection, snapshot and metric clarification verified\n")
             program.managers.remove(actor)
             url = f"/programs/{program.pk}/report-assistant/{cases['id']}/excel/"
             check(client.get(url, **options).status_code == 403, "Revoked access")

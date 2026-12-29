@@ -131,6 +131,14 @@ def calendar_options(quote, today, years):
     text = " ".join(quote.lower().replace("ё", "е").split()).strip(" .,")
     text = re.sub(r"^(?:(?:за|в|на|по|до|весь|всю|все)\s+)+", "", text)
     text = re.sub(r"\s+(?:включительно|по московскому времени|мск)$", "", text)
+    relative = re.fullmatch(rf"день до ({ISO}|{NUMERIC}|{NAMED})", text)
+    if relative:
+        options = {}
+        for year, (first, _) in period_options(relative[1], today, years).items():
+            if first > "1900-01-01":
+                previous = (date.fromisoformat(first) - timedelta(days=1)).isoformat()
+                options[year] = (previous, previous)
+        return options
     options = period_options(quote, today, years) or period_options(text, today, years)
     if options:
         return options
