@@ -66,6 +66,7 @@ class ReconciliationTests(TestCase):
         self.assertEqual(ReportAttempt.objects.filter(cost_uncertain=True).count(), 3)
 
     def test_v2_read_timeout_no_retry(self):
+        self.reconcile()
         with patch.object(provider.requests, "post", side_effect=requests.ReadTimeout()) as send:
             with self.assertRaises(ReportError) as failed:
                 provider.infer_v2(ReportAttempt(), "Сколько участников?", {})
