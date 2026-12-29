@@ -140,7 +140,7 @@ def _complete(attempt, message, context, parser):
         response = requests.post(
             ENDPOINT,
             json=body,
-            timeout=(3, 12),
+            timeout=(3, 18 if parser is report_intent else 12),
             allow_redirects=False,
             headers={
                 "Authorization": "Api-Key " + settings.REPORT_AI_API_KEY,
