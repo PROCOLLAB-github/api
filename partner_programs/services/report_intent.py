@@ -240,6 +240,24 @@ def _explicit_metrics(plain):
     return {name for name, item in METRICS.items() if re.search(rf"\b(?:{item.aliases})\b", plain)}
 
 
+def _named_cities(plain):
+    masked = re.sub(r"\b(?:по\s+москве|часовом\s+поясе\s+москвы)\b", "", plain)
+    return [word[0] for word in re.finditer(CITY_PATTERN, masked)]
+
+
+def _city_quotes(texts, plain):
+    """Bind canonical city names to unique inflected mentions before checking their roles."""
+    mentions = _named_cities(plain)
+    quotes = []
+    for text in texts:
+        if _quoted(text, plain):
+            quotes.append(text)
+            continue
+        matches = [word for word in mentions if city_name(word).casefold() == text.casefold()]
+        quotes.append(matches[0] if len(matches) == 1 else text)
+    return quotes
+
+
 def _check_evidence(raw, message, metric, terms):
     """Veto contradictions and lost explicit constraints, without parsing all surrounding words."""
     plain = key(re.sub(v1.QUOTED, "", message))
@@ -248,8 +266,7 @@ def _check_evidence(raw, message, metric, terms):
         if not re.search(r"\bбез\s+процент", plain):
             raise ValueError
     if metric == "participants":
-        masked = re.sub(r"\b(?:по\s+москве|часовом\s+поясе\s+москвы)\b", "", plain)
-        cities = {city_name(word[0]) for word in re.finditer(CITY_PATTERN, masked)}
+        cities = {city_name(word) for word in _named_cities(plain)}
         submitted = {city_name(text) for item in raw["conditions"] if item["field"] == "city"
                      for text in item["text"]}
         if not cities <= submitted:
@@ -347,6 +364,8 @@ def _normalize(raw, plain, explicit, today, years):
     for item in raw["conditions"]:
         if raw["measure"] == "count":
             item["scope"] = "selection"
+        if raw["measure"] == "share" and item["field"] == "city" and item["operation"] in ("eq", "in"):
+            item["text"] = _city_quotes(item["text"], plain)
         if item["field"] == "original_case" and item["operation"] == "eq" and (
             ("original_case", "unknown") in _flags(plain) and not _quoted(item["text"][0], plain)
         ):

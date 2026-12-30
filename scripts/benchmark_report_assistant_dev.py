@@ -209,6 +209,8 @@ DEC30_SHARES = [
     (509, ("Из этого числа сколько человек из Казани?", None)),
 ]
 DEC30_PARTS["dec30-shares"] = DEC30_SHARES
+# Recheck only the declined city list that was rejected during the share controls.
+DEC30_PARTS["dec30-cities"] = [(510, dict(DEC30_SHARES)[508])]
 ACCEPTANCE.update(DEC30_PARTS)
 
 
@@ -314,7 +316,7 @@ def consume(index, path, infer, message, previous, trace):
 
     require(connection.get_autocommit() and provider.ai_enabled())
     cap = provider._limit()
-    require(cap == (DEC30_CAP if 401 <= index <= 509 else CAP))
+    require(cap == (DEC30_CAP if 401 <= index <= 510 else CAP))
     meter, created = ReportAttempt.objects.get_or_create(
         id=key(index), defaults={"kind": "qa", "source": "qa", "scenario": key(0)},
     )
@@ -465,7 +467,7 @@ def evaluate_batch(part):
             require(ReportAttempt.objects.filter(pk=key(1201), kind="qa_reconciled").exists())
             items = [(1301, items[0][1]), (302, (items[1][1][0], 1301)), *items[2:]]
         indices = [index for index, _ in items]
-        expected = {"pilot": 5, "repeat": 5, "dec30-shares": 9}.get(part, 25)
+        expected = {"pilot": 5, "repeat": 5, "dec30-shares": 9, "dec30-cities": 1}.get(part, 25)
         require(len(indices) == len(set(indices)) == expected)
         require(items[0][1][1] is None)
         for position, (_, (question, prev)) in enumerate(items):
@@ -492,6 +494,8 @@ def evaluate_batch(part):
         require(account.spent_microrub >= 24_656_600)
         if part == "dec30-shares":
             require(account.spent_microrub >= 30_484_500)
+        if part == "dec30-cities":
+            require(account.spent_microrub >= 31_180_200)
         require(timezone.now().astimezone(MSK).date().isoformat() == "2026-12-30")
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())

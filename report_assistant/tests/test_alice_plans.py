@@ -87,6 +87,21 @@ class AlicePlanTests(SimpleTestCase):
             with self.subTest(wording=wording):
                 self.assertNotEqual(parse(wording, raw)["kind"], "report")
 
+    def test_city_names_must_match_unique_mentions_in_the_question(self):
+        for wording, names in (
+            ("Какой процент без команды среди жителей Москвы или Казани?", ["Москва", "Новосибирск"]),
+            ("Какой процент без команды среди жителей Москвы или Казани?", ["Москва", "Казань\n"]),
+            ("Какой процент без команды среди жителей Москвы или Казани?", ["Москва", "Москвы"]),
+            ("Какой процент без команды среди москвичей, жителей Москвы или Казани?", ["Москва", "Казань"]),
+            ("Какой процент без команды среди жителей Казани в часовом поясе Москвы?", ["Москва", "Казань"]),
+            ("Какой процент без команды среди жителей Москвы или Казани?", ["Москва", "Казань", "Омск"]),
+        ):
+            with self.subTest(wording=wording, names=names):
+                result = parse(wording, proposal(measure="share", conditions=[
+                    condition("city", "in", *names, scope="base"), condition("team", "without", "без команды"),
+                ]))
+                self.assertNotEqual(result["kind"], "report")
+
     def test_named_metric_overrides_only_redundant_metric_question(self):
         for message, raw, expected in (
             ("Сколько человек указали город, но не нашли команду?", proposal(
@@ -392,6 +407,10 @@ class AliceServiceTests(TestCase):
              "Нужны проценты.", [absent, cities], (27, 34, 79.4)),
             ("Какой процент без команды среди участников из городов Москва или Казань?",
              [absent, cities], (27, 88, 30.7)),
+            ("Какой процент участников без команды среди жителей Москвы или Казани?",
+             [absent, cities], (27, 88, 30.7)),
+            ("Среди жителей Москвы или Казани какой процент без команды?",
+             [condition("city", "in", "Казань", "Москва"), absent], (27, 88, 30.7)),
             ("Какую долю от всех участников составляют люди с командой?", [team], (61, 95, 64.2)),
         ):
             with self.subTest(question=question):
