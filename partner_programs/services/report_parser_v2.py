@@ -10,7 +10,9 @@ from . import report_intent
 from . import report_parser as v1
 from .report_dialog import unsupported
 from .report_catalog import DIMENSIONS, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
-from .report_language import PERIOD_MENTION, calendar_options, looks_temporal, period_options
+from .report_language import (
+    AMONG_PRIOR, NO_TEAM, PERIOD_MENTION, calendar_options, denominator_spans, looks_temporal, period_options,
+)
 from .report_values import CITY_PATTERN, city_name, key
 
 GROUPS = {
@@ -22,10 +24,8 @@ GROUPS["team"] += "|" + TEAM_SPLIT
 GROUPS["original_case"] += (
     r"|\b(?:по\s+исходным\s+кейсам|(?:по\s+каждому|каждого)\s+(?:исходно(?:му|го)\s+)?кейс[уа])\b"
 )
-TEAM_WITHOUT = v1.TEAM_WITHOUT + (
-    r"|\b(?:не\s+(?:вход\w*|состо\w*)\s+в\s+команд\w*|вне\s+команды|"
-    r"не\s+(?:вош\w*|вступил\w*)\s+(?:ни\s+)?в\s+(?:одну\s+)?команду|"
-    r"не\s+име(?:ет|ют)\s+команды|нет\s+команды)\b"
+TEAM_WITHOUT = v1.TEAM_WITHOUT + "|" + NO_TEAM + (
+    r"|\b(?:вне\s+команды|не\s+име(?:ет|ют)\s+команды|нет\s+команды)\b"
 )
 TEAM_WITH = v1.TEAM_WITH + (
     r"|\b(?:(?:состо\w*|вход\w*)\s+в\s+команд\w*|есть\s+команда|име(?:ет|ют)\s+команду)\b"
@@ -50,7 +50,6 @@ ALL_BASE = (
     r"от\s+общего\s+(?:количества|числа)\s+(?:участник\w*|регистраци\w*|сдач\w*|работ\w*)|"
     r"всех\s+участник\w*\s+программ\w*)\b"
 )
-AMONG_PRIOR = r"\b(?:из|среди)\s+(?:них|этих|отобранных)\b"
 REFERENCE = re.compile(
     rf"{AMONG_PRIOR}|\b(?:они|этих|оставши\w*|отобранн\w*|предыдущ\w*|те\s+же|тех\s+же|"
     r"такой\s+же|тот\s+же|по\s+этому\s+кейсу|вместо|продли\w*\s+период)\b"
@@ -267,18 +266,9 @@ def _unread(observation):
 
 
 def _base_terms(plain, terms):
-    boundaries = list(re.finditer(
-        r"\b(?:среди|(?:от|для)\s+(?:тех|участник\w*|всех)|из\s+(?:тех|числа|участник\w*))\b", plain,
-    ))
     result = set()
-    for marker in boundaries:
-        match = re.search(
-            r"\b(?:сколько|какой|какая|какую|составля\w*|занима\w*|покаж\w*|посчита\w*|"
-            r"имеют|имеет|живет|живут|состо\w*|приходится|уже)\b|[?]|,(?!\s*кто\b)",
-            plain[marker.end():],
-        )
-        end = marker.end() + match.start() if match else len(plain)
-        result.update(term[0] for term, first, _ in terms if marker.start() < first < end)
+    for start, end in denominator_spans(plain):
+        result.update(term[0] for term, first, _ in terms if start < first < end)
     if not result and len(terms) > 1:
         part = re.search(r"\b(?:какая\s+доля|какой\s+процент)\b", plain)
         first_term, start, _ = min(terms, key=lambda item: item[1])
