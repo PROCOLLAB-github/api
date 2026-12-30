@@ -77,7 +77,7 @@ class AlicePlanTests(SimpleTestCase):
             ("Процент участников из Москвы среди участников из Казани?", proposal(
                 measure="share", base="all", conditions=[condition("city", "in", "Москвы", "Казани")],
             )),
-            ("Доля москвичей среди всех участников, у которых указан город", proposal(
+            ("Доля москвичей среди всех участников с указанным городом или без команды", proposal(
                 measure="share", base="all", conditions=[condition("city", "eq", "москвичей")],
             )),
             ("Процент москвичей среди всех участников без команды", proposal(
@@ -101,6 +101,13 @@ class AlicePlanTests(SimpleTestCase):
                     condition("city", "in", *names, scope="base"), condition("team", "without", "без команды"),
                 ]))
                 self.assertNotEqual(result["kind"], "report")
+
+    def test_explicit_presence_is_kept_even_if_the_proposal_omits_it(self):
+        response = parse("Доля москвичей среди всех участников, у которых указан город", proposal(
+            measure="share", base="all", conditions=[condition("city", "eq", "москвичей")],
+        ))
+        self.assertEqual(response["plan"]["filters"], [["city", "present", None]])
+        self.assertEqual(response["plan"]["subset"], [["city", "eq", "Москва"]])
 
     def test_named_metric_overrides_only_redundant_metric_question(self):
         for message, raw, expected in (

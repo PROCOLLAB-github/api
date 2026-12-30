@@ -57,7 +57,7 @@ MONTH_WORD = "(?:" + "|".join(MONTH_NUMBER) + ")"
 YEAR = r"\d{4}(?:\s*г(?:\.|ода)?)?"
 ISO = r"\d{4}-\d{2}-\d{2}"
 NUMERIC = r"\d{1,2}\.\d{1,2}(?:\.\d{4})?"
-NAMED = rf"\d{{1,2}}\s+{MONTH_WORD}(?:\s+{YEAR})?"
+NAMED = rf"\d{{1,2}}(?:-го)?\s+{MONTH_WORD}(?:\s+{YEAR})?"
 ENDPOINT = rf"(?:{ISO}|{NUMERIC}|{NAMED}|\d{{1,2}})"
 SEPARATOR = r"\s*(?:[-–—]|\s+по\s+|\s+до\s+)\s*"
 RANGE = rf"(?:с\s+)?(?P<left>{ENDPOINT}){SEPARATOR}(?P<right>{ENDPOINT})"
@@ -97,7 +97,7 @@ def _parts(endpoint):
     if not rest:
         return int(day), None, None
     month, *year = rest
-    return int(day), MONTH_NUMBER[month], int(year[0][:4]) if year else None
+    return int(day.removesuffix("-го")), MONTH_NUMBER[month], int(year[0][:4]) if year else None
 
 
 def period_options(period, today, years):
@@ -158,12 +158,32 @@ def period_options(period, today, years):
     return options
 
 
+DURATION = re.compile(
+    r"\bза\s+(?:(\d+|два|три|четыре|пять|шесть|семь)\s+(?:дня|дней)|неделю)(?=\s+с\s+\d)", re.I,
+)
+
+
+def dated_span(text, options):
+    """If a duration accompanies two dates, check it against the inclusive interval."""
+    duration = DURATION.search(text)
+    if not duration:
+        return options
+    words = {"два": 2, "три": 3, "четыре": 4, "пять": 5, "шесть": 6, "семь": 7, None: 7}
+    days = words.get(duration[1]) or int(duration[1])
+    return {
+        year: (start, end) for year, (start, end) in options.items()
+        if start and end and (date.fromisoformat(end) - date.fromisoformat(start)).days + 1 == days
+    }
+
+
 def calendar_options(quote, today, years):
     """Resolve a quoted interval in Moscow time. Never accept model-generated ISO bounds."""
     text = " ".join(quote.lower().replace("ё", "е").split()).strip(" .,")
     text = re.sub(r"^(?:(?:за|в|на|по|до|весь|всю|все)\s+)+", "", text)
-    text = re.sub(r"\s+(?:включительно|по московскому времени|мск)$", "", text)
-    relative = re.fullmatch(rf"день до ({ISO}|{NUMERIC}|{NAMED})", text)
+    text = re.sub(r"\s+(?:включительно|целиком|по московскому времени|мск)$", "", text)
+    text = re.sub(r"^последн\w+ квартал (?=\d{4}\b)", "четвертый квартал ", text)
+    text = re.sub(r"^(?:(?:\d+|два|три|четыре|пять|шесть|семь) (?:дня|дней)|неделю) (?=с )", "", text)
+    relative = re.fullmatch(rf"(?:день|сутки) до ({ISO}|{NUMERIC}|{NAMED})", text)
     if relative:
         options = {}
         for year, (first, _) in period_options(relative[1], today, years).items():

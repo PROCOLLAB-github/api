@@ -7,9 +7,10 @@ from . import report_dialog as dialog
 from . import report_parser as v1
 from .report_catalog import DIMENSIONS, MAX_CONDITIONS, MAX_VALUES, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
 from .report_language import (
-    ALL_TIME, AMONG_PRIOR, NAMED_MONTH, NO_TEAM, PERIOD_MENTION, calendar_options, denominator_spans,
+    ALL_TIME, AMONG_PRIOR, DURATION, NAMED_MONTH, NO_TEAM, PERIOD_MENTION,
+    calendar_options, dated_span, denominator_spans,
 )
-from .report_values import CITY_PATTERN, city_name, key
+from .report_values import CITY_PATTERN, city_name, inflected, key
 
 
 def _enum(*values):
@@ -121,15 +122,23 @@ def _quoted(text, message):
 
 FIELD_TITLE = re.compile(r'\bполе\s+[«"“]город[»"”]', re.I)
 FLAGS = {
-    ("city", "missing"): r"без\s+города|пуст\w*\s+(?:поле\s+)?город\w*|не\s+указа\w*\s+город",
+    ("city", "missing"): (
+        r"без\s+(?:заполненного\s+)?города|пуст\w*\s+(?:поле\s+)?город\w*|"
+        r"не\s+указа\w*\s+город|поле\s+город\s+пуст\w*"
+    ),
     ("city", "present"): (
-        r"(?:заполненн|указанн)\w*\s+город\w*|город\s+(?:заполнен|указан)|"
+        r"(?<!без )(?:заполненн|указанн)\w*\s+город\w*|город\s+(?:заполнен|указан)|"
         r"(?<!не )(?:указал\w*|указан|указавш\w*)\s+город"
     ),
     ("team", "without"): NO_TEAM,
-    ("original_case", "missing"): r"без\s+(?:выбранного\s+)?(?:исходного\s+)?кейса|не\s+было\s+кейса",
-    ("original_case", "present"): r"(?:исходный\s+)?кейс\s+(?:заполнен|указан)",
-    ("original_case", "unknown"): r"неизвестн\w*\s+(?:\w+\s+)?кейс\w*|кейс\s+неизвестен",
+    ("original_case", "missing"): (
+        r"без\s+(?:выбранного\s+)?(?:исходного\s+)?кейса|не\s+было\s+кейса|"
+        r"не\s+име\w*\s+(?:выбранного\s+)?кейса|кейс\s+не\s+(?:был\s+)?указан"
+    ),
+    ("original_case", "present"): (
+        r"(?:исходный\s+)?кейс\s+(?:заполнен|указан)|известн\w*\s+(?:(?:исходн|первоначальн)\w*\s+)?кейс\w*"
+    ),
+    ("original_case", "unknown"): r"(?:неизвестн\w*|неизвестен)\s+(?:\w+\s+)?кейс\w*|кейс\s+неизвестен",
 }
 
 
@@ -160,6 +169,10 @@ def _condition(item, message, flags):
     fixed = flags.get((field, op))
     if fixed:
         return fixed
+    if field == "original_case" and op == "eq" and not _quoted(texts[0], message):
+        names = [m[0][1:-1] for m in re.finditer(v1.QUOTED, message)]
+        if len(names) == 1 and inflected(names[0], texts[0]):
+            texts[0] = names[0]
     if any(not _quoted(text, message) for text in texts):
         raise ValueError
     quote = key(texts[0])
@@ -201,13 +214,17 @@ def _period(raw, message, previous, today, years):
             for evidence in condition["text"]:
                 if evidence and _quoted(evidence, message):
                     remainder = remainder.replace(evidence, " ", 1)
-    if re.search(r"\bза\s+день\s+до\b", key(remainder)) and "день до" not in key(quote):
+    if re.search(r"\bза\s+(?:день|сутки)\s+до\b", key(remainder)) and not re.search(
+        r"\b(?:день|сутки) до\b", key(quote),
+    ):
         raise ValueError
     if re.search(r"\bпродли\w*\s+(?:период\s+)?(?:до|по)\b", key(remainder)) and boundary != "end":
         raise ValueError
     if quote:
         if not _quoted(quote, message):
             raise ValueError
+        if not DURATION.search(quote):
+            remainder = DURATION.sub(" ", remainder)
         remainder = re.sub(re.escape(quote), " ", remainder, count=1, flags=re.I)
     # Reject dropped dates, including a cropped interval such as "20–21" for "19–21".
     if PERIOD_MENTION.search(key(remainder)) or re.search(
@@ -219,7 +236,11 @@ def _period(raw, message, previous, today, years):
         if boundary:
             raise ValueError
         return None
-    options = calendar_options(quote, today, years)
+    if re.search(r"\b(?:этого|того)\s+же\s+года\b", key(quote)):
+        if not previous.get("start") or previous["start"][:4] != previous["end"][:4]:
+            return {}
+        quote = re.sub(r"\b(?:этого|того) же года\b", previous["start"][:4], key(quote))
+    options = dated_span(key(message), calendar_options(quote, today, years))
     if boundary:
         if not previous.get("start") or not previous.get("end"):
             raise ValueError
@@ -241,7 +262,9 @@ def _explicit_metrics(plain):
 
 
 def _named_cities(plain):
-    masked = re.sub(r"\b(?:по\s+москве|часовом\s+поясе\s+москвы)\b", "", plain)
+    masked = re.sub(r"\bчасовом\s+поясе\s+москвы\b", "", plain)
+    if PERIOD_MENTION.search(plain):
+        masked = re.sub(r"\bпо\s+москве\b", "", masked)
     return [word[0] for word in re.finditer(CITY_PATTERN, masked)]
 
 
@@ -280,7 +303,9 @@ def _check_evidence(raw, message, metric, terms):
         if re.search(r"\b(?:без\s+города|не(?:заполненн\w*|\s+указа\w*)\s+город\w*)\b", plain):
             if ["city", "missing", None] not in terms:
                 raise ValueError
-        elif re.search(r"\b(?:заполненн\w*|указанн\w*)\s+город\w*\b", plain):
+        elif re.search(r"\b(?:заполненн\w*|указанн\w*)\s+город\w*\b", plain) and not re.search(
+            r"\bбез заполненного города\b", plain,
+        ):
             if ["city", "present", None] not in terms:
                 raise ValueError
     if ["city", "missing", None] in terms or ["city", "present", None] in terms:
@@ -336,6 +361,29 @@ def _unfiltered(raw, plain):
     return True
 
 
+def _calendar_filters(raw, plain):
+    """Discard a calendar quote in the city slot only on a fully accounted-for count."""
+    period = key(raw["period"])
+    if not period or raw["measure"] != "count" or not _quoted(period, plain) or raw["clear"]:
+        return
+    rest = plain.replace(period, " ", 1)
+    if _named_cities(rest) or re.search(r"\b(?:город\w*|кроме|исключ\w*|или)\b", rest):
+        return
+    rest = re.sub(r"\b(?:с командой|без команды)\b", "", rest)
+    rest = re.sub(
+        r"\b(?:на|мы|вышли|сколько|было|за|в|меня|интересуют|только|какое|их|число|получится|"
+        r"посчита\w*|регистраци\w*|участник\w*|зарегистрирова\w*)\b", "", rest,
+    )
+    if re.search(r"\w", rest):
+        return
+    raw["conditions"] = [
+        item for item in raw["conditions"] if not (
+            item["field"] == "city" and item["operation"] == "eq" and len(item["text"]) == 1
+            and (key(item["text"][0]) == period or re.fullmatch(NAMED_MONTH, key(item["text"][0])))
+        )
+    ]
+
+
 def _normalize(raw, plain, explicit, today, years):
     """Reconcile defaults with explicit user instructions before validating the full patch."""
     raw = deepcopy(raw)
@@ -357,14 +405,29 @@ def _normalize(raw, plain, explicit, today, years):
             actual = calendar_options(match[1], today, years)
             if actual and (actual == given or not (given or re.search(r"\d", quote) or PERIOD_MENTION.search(quote))):
                 raw["period"] = match[1]
-    if re.match(r"^(?:за\s+)?день\s+до\s+", quote):
+    if re.match(r"^(?:за\s+)?(?:день|сутки)\s+до\s+", quote):
         raw["boundary"] = ""
+    _calendar_filters(raw, plain)
+    if explicit == {"submissions"} and re.search(r"\b(?:за каждый кейс|по каждому кейсу)\b", plain):
+        # "Кейс на дату сдачи" describes the historical case, not a second grouping.
+        without_snapshot = re.sub(r"\bна дату сдачи\b", "", plain)
+        if without_snapshot != plain and not re.search(GROUP_CUES["day"], without_snapshot):
+            raw["group_by"] = [group for group in raw["group_by"] if group != "day"]
+        if not raw["group_by"]:
+            raw["group_by"] = ["original_case"]
+        if raw["group_by"] == ["original_case"]:
+            raw["conditions"] = [
+                item for item in raw["conditions"] if not (
+                    item["field"] == "original_case" and item["operation"] in ("in", "eq")
+                    and item["text"] == [""]
+                )
+            ]
     if explicit == {raw["metric"]} and _unfiltered(raw, plain):
         raw["conditions"] = []
     for item in raw["conditions"]:
         if raw["measure"] == "count":
             item["scope"] = "selection"
-        if raw["measure"] == "share" and item["field"] == "city" and item["operation"] in ("eq", "in"):
+        if item["field"] == "city" and item["operation"] in ("eq", "in"):
             item["text"] = _city_quotes(item["text"], plain)
         if item["field"] == "original_case" and item["operation"] == "eq" and (
             ("original_case", "unknown") in _flags(plain) and not _quoted(item["text"][0], plain)
@@ -447,6 +510,14 @@ def _apply(raw, plan, message, switched):
             raise ValueError
         dialog.reset(plan, field)
     flags = _flags(message)
+    if share and ("city", "present") in flags and plan["metric"] == "participants" and not any(
+        item["field"] == "city" and item["operation"] in ("present", "missing") for item in raw["conditions"]
+    ):
+        # Presence can define either the reference population or the part within it.
+        # Only restore a verifiable predicate with an explicit reference population.
+        plain = key(re.sub(v1.QUOTED, "", message))
+        if len(list(denominator_spans(plain))) == 1 and len(raw["conditions"]) < MAX_CONDITIONS:
+            raw["conditions"].append({"field": "city", "operation": "present", "text": [""], "scope": "selection"})
     terms = [_condition(item, message, flags) for item in raw["conditions"]]
     for term in flags.values():
         if term not in terms:
@@ -533,7 +604,7 @@ def interpret(message, previous, infer, *, today, years, competitive, refers_to_
             return dialog.ask_metric(options, competitive, explicit)
         if explicit and metric not in explicit:
             if explicit == {"participants"} and metric == "registrations" and re.search(
-                r"\b(?:(?:дням|датам)\s+регистрации|с\s+регистрацией)\b", plain,
+                r"\b(?:(?:дням|датам)\s+регистрации|с\s+регистрацией|зарегистрирова\w*)\b", plain,
             ):
                 metric = "participants"
                 switched = metric != previous.get("metric")

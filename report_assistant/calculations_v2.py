@@ -1,6 +1,5 @@
 """Evaluate one validated plan against a single aggregate input snapshot."""
 
-import re
 from calendar import monthrange
 from collections import Counter
 from copy import deepcopy
@@ -19,7 +18,9 @@ from partner_programs.services.report_catalog import (
     validate_plan,
 )
 from partner_programs.services.report_language import MONTHS
-from partner_programs.services.report_values import CITY_ALIASES, city_name, city_origin, condition_label, key
+from partner_programs.services.report_values import (
+    CITY_ALIASES, city_name, city_origin, condition_label, inflected, key,
+)
 
 from .calculations import DAY, MSK, bounds
 from .errors import Clarification
@@ -109,9 +110,10 @@ def _matches(dimensions, condition):
     return not found if operation == "not_in" else found
 
 
-def _resolve(records, plan):
+def _resolve(records, plan, program):
     """Resolve literal/grammatical variants; suggested spellings require a choice."""
     plan = deepcopy(plan)
+    historical = None
     for scope in ("filters", "subset"):
         for condition in plan[scope]:
             field, operation, value = condition
@@ -129,7 +131,16 @@ def _resolve(records, plan):
                     resolved.extend(direct)
                     continue
                 if not direct:
-                    variants = [label for label in catalog if _inflected(label, name)]
+                    variants = [label for label in catalog if inflected(label, name)]
+                    if not variants and field == "original_case" and plan["start"]:
+                        # A case can be known in this program but have no submissions in the
+                        # selected interval. Never use out-of-period counts or suggestions.
+                        if historical is None:
+                            historical = set(submission_counts(program)[0])
+                        exact = [label for label in historical if key(label) == key(name)]
+                        candidates = exact or [label for label in historical if inflected(label, name)]
+                        if len(candidates) == 1:
+                            variants = candidates
                     if len(variants) == 1:
                         resolved.extend(variants)
                         continue
@@ -146,15 +157,6 @@ def _resolve(records, plan):
                 raise Clarification(prompt, choices, slot=field, replacing=name)
             condition[2] = resolved if isinstance(value, list) else resolved[0]
     return plan
-
-
-def _inflected(label, value):
-    # Conservative single-word ending match, with a unique canonical option.
-    # Preserve the dictionary spelling in the snapshot and ask for ambiguous matches.
-    def stem(text):
-        return re.sub(r"(?<=\w{4})(?:а|у|е|ы|я|ю|и|ь)$", "", key(text))
-
-    return stem(label) == stem(value)
 
 
 def _group_counts(records, group, start, end):
@@ -239,7 +241,8 @@ def calculate_v2(program, plan, now, result_id, *, as_file=False):
     notes = [definition.note] if definition.note else []
     warnings = []
     records = READERS[metric](program, start, end, plan, warnings)
-    plan = _resolve(records, plan)
+    # Persist the verified spelling in the signed dialog state for later edits.
+    plan.update(_resolve(records, plan, program))
     base = [(dims, n) for dims, n in records if all(_matches(dims, term) for term in plan["filters"])]
     selected = [(dims, n) for dims, n in base if all(_matches(dims, term) for term in plan["subset"])]
     total = sum(n for _, n in selected)
