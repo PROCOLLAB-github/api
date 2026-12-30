@@ -9,6 +9,14 @@ def key(value):
     return " ".join(value.casefold().replace("ё", "е").split())
 
 
+def inflected(label, value):
+    """Conservative ending match. Callers must require a unique candidate."""
+    def stem(text):
+        return re.sub(r"(?<=\w{4})(?:а|у|е|ы|я|ю|и|ь)$", "", key(text))
+
+    return stem(label) == stem(value)
+
+
 # Endonyms, demonyms and irregular case forms. Other names are matched against
 # the data by literal spelling, including names with more than one word.
 CITY_ALIASES = {

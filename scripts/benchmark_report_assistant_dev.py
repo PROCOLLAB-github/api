@@ -211,7 +211,19 @@ DEC30_SHARES = [
 DEC30_PARTS["dec30-shares"] = DEC30_SHARES
 # Recheck only the declined city list that was rejected during the share controls.
 DEC30_PARTS["dec30-cities"] = [(510, dict(DEC30_SHARES)[508])]
-ACCEPTANCE.update(DEC30_PARTS)
+# Forty previously rejected or over-clarified requests plus their eleven prerequisites.
+# Reuse the original wording, with a separate one-time meter id for each message.
+DEC31_IDS = {
+    408, 409, 411, 418, 419, 422, 423, 425, 426, 427, 428, 429, 430, 435, 437, 438, 440,
+    441, 445, 446, 448, 450, 451, 452, 453, 454, 455, 461, 462, 463, 465, 466, 467, 468,
+    472, 473, 476, 477, 478, 479, 480, 482, 483, 484, 485, 489, 494, 495, 496, 498, 500,
+}
+DEC31_DIALOGS = [
+    (i + 200, (question, prev + 200 if prev else None))
+    for i, (question, prev) in DEC30 if i in DEC31_IDS
+]
+METERED_PARTS = {**DEC30_PARTS, "dec31-dialogs": DEC31_DIALOGS}
+ACCEPTANCE.update(METERED_PARTS)
 
 
 def corpus():
@@ -316,7 +328,7 @@ def consume(index, path, infer, message, previous, trace):
 
     require(connection.get_autocommit() and provider.ai_enabled())
     cap = provider._limit()
-    require(cap == (DEC30_CAP if 401 <= index <= 510 else CAP))
+    require(cap == (DEC30_CAP if 401 <= index <= 510 or index - 200 in DEC31_IDS else CAP))
     meter, created = ReportAttempt.objects.get_or_create(
         id=key(index), defaults={"kind": "qa", "source": "qa", "scenario": key(0)},
     )
@@ -453,7 +465,7 @@ def evaluate_batch(part):
     from report_assistant.tests.fixtures import control_program
 
     require(settings.REPORT_ASSISTANT_ENABLED and settings.REPORT_ASSISTANT_V2_ENABLED and provider.ai_enabled())
-    require(provider._limit() == (DEC30_CAP if part in DEC30_PARTS else CAP))
+    require(provider._limit() == (DEC30_CAP if part in METERED_PARTS else CAP))
     require((settings.REPORT_AI_INPUT_MICRORUB, settings.REPORT_AI_OUTPUT_MICRORUB) == (100, 200))
     if part == "pilot" or part in ACCEPTANCE:
         items = PILOT if part == "pilot" else ACCEPTANCE[part]
@@ -467,7 +479,7 @@ def evaluate_batch(part):
             require(ReportAttempt.objects.filter(pk=key(1201), kind="qa_reconciled").exists())
             items = [(1301, items[0][1]), (302, (items[1][1][0], 1301)), *items[2:]]
         indices = [index for index, _ in items]
-        expected = {"pilot": 5, "repeat": 5, "dec30-shares": 9, "dec30-cities": 1}.get(part, 25)
+        expected = {"pilot": 5, "repeat": 5, "dec30-shares": 9, "dec30-cities": 1, "dec31-dialogs": 51}.get(part, 25)
         require(len(indices) == len(set(indices)) == expected)
         require(items[0][1][1] is None)
         for position, (_, (question, prev)) in enumerate(items):
@@ -497,6 +509,9 @@ def evaluate_batch(part):
         if part == "dec30-cities":
             require(account.spent_microrub >= 31_180_200)
         require(timezone.now().astimezone(MSK).date().isoformat() == "2026-12-30")
+    if part == "dec31-dialogs":
+        require(account.spent_microrub >= 31_180_200)
+        require(timezone.now().astimezone(MSK).date().isoformat() == "2026-12-31")
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
     infer = provider.infer_v2
@@ -559,8 +574,8 @@ if __name__ == "__main__":
     parts = {f"alice-100-dec26-{i}": i for i in range(1, 6)}
     parts["alice-plan-dec28-pilot"] = "pilot"
     parts["alice-dec29-reconcile"] = "reconcile"
-    parts.update({f"alice-dec28-{part}": part for part in ACCEPTANCE if part not in DEC30_PARTS})
-    parts.update({f"alice-{part}": part for part in DEC30_PARTS})
+    parts.update({f"alice-dec28-{part}": part for part in ACCEPTANCE if part not in METERED_PARTS})
+    parts.update({f"alice-{part}": part for part in METERED_PARTS})
     selected = os.environ.get("VERIFY_FIXTURE_KEY")
     require(selected in parts)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "procollab.settings")

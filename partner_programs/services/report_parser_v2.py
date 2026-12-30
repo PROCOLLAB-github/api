@@ -13,7 +13,7 @@ from .report_catalog import DIMENSIONS, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
 from .report_language import (
     AMONG_PRIOR, NO_TEAM, PERIOD_MENTION, calendar_options, denominator_spans, looks_temporal, period_options,
 )
-from .report_values import CITY_PATTERN, city_name, key
+from .report_values import CITY_PATTERN, city_name, inflected, key
 
 GROUPS = {
     ("original_case" if group == "case" else group): pattern for group, pattern in v1.GROUP_PATTERNS.items()
@@ -52,7 +52,9 @@ ALL_BASE = (
 )
 REFERENCE = re.compile(
     rf"{AMONG_PRIOR}|\b(?:они|этих|оставши\w*|отобранн\w*|предыдущ\w*|те\s+же|тех\s+же|"
-    r"такой\s+же|тот\s+же|по\s+этому\s+кейсу|вместо|продли\w*\s+период)\b"
+    r"такой\s+же|тот\s+же|по\s+этому\s+кейсу|вместо|продли\w*\s+период|эти\s+дни|"
+    r"(?:эту|ту)\s+же\s+статистику|(?:этого|того)\s+же\s+года|"
+    r"измени\w*\s+(?:начало|конец)\s+периода|замени\w*(?=\s+[\x22«“])|(?:раздели|разбей)\s+их)\b"
 )
 FIELD_RESETS = {
     "city": r"\b(?:все\s+города|без\s+фильтра\s+по\s+городу|независимо\s+от\s+город\w*)\b",
@@ -382,9 +384,64 @@ def _case_share(plain, previous, competitive):
     return dialog.finish(plan, competitive)
 
 
+def _edit_period(plain, previous, today, years, competitive):
+    edit = re.fullmatch(
+        r"(?:(?:измени|поменяй) (начало|конец) периода на|продли период до) (.+)", plain.strip(" .?!"),
+    )
+    if not edit:
+        return None
+    plan = deepcopy(previous)
+    options = calendar_options(edit[2], today, years)
+    if not plan["start"] or len(options) != 1:
+        return dialog.result("clarify", message="Укажите начало и конец периода с годом.")
+    first, last = next(iter(options.values()))
+    if not first or first != last or (not edit[1] and last < plan["end"]):
+        return dialog.result("clarify", message="Укажите одну дату для изменения границы периода.")
+    plan["start" if edit[1] == "начало" else "end"] = first
+    if not "1900" <= plan["start"] <= plan["end"] <= "9998-12-31":
+        return dialog.result("clarify", message="Проверьте даты начала и конца периода.")
+    return dialog.finish(plan, competitive)
+
+
+def _edit_case(message, previous, competitive):
+    """Only replace a single case or narrow a selection with a known case."""
+    replace = re.fullmatch(
+        rf"замени\s+({v1.QUOTED})\s+на\s+({v1.QUOTED})(?:,?\s+даты\s+оставь\s+как\s+были)?",
+        message.strip(" .?!"), re.I,
+    )
+    select = re.fullmatch(
+        rf"(?:из|среди)\s+(?:этих\s+(?:работ|сдач|решений)|них)\s+сколько\s+"
+        rf"(?:относятся\s+к|по)\s+(?:кейсу\s+)?({v1.QUOTED})", message.strip(" .?!"), re.I,
+    )
+    if not replace and not select:
+        return None
+    plan = deepcopy(previous)
+    terms = plan["filters"] + plan["subset"]
+    if plan["metric"] != "submissions" or len(terms) > 1:
+        return dialog.result("clarify", message="Для каких сдач изменить кейс?")
+    if replace:
+        if not terms or terms[0][1] != "eq" or not inflected(terms[0][2], replace[1][1:-1]):
+            return dialog.result("clarify", message="Какой кейс заменить в предыдущем отчете?")
+        terms[0][2] = replace[2][1:-1]
+    else:
+        if terms and (
+            terms[0][1] != "present" or key(select[1][1:-1]) in {
+                key(UNKNOWN_ORIGINAL_CASE), key(DIMENSIONS["original_case"].missing),
+            }
+        ):
+            return dialog.result("clarify", message="Сохранить прежнее условие по кейсу или заменить его?")
+        dialog.replace(plan, ["original_case", "eq", select[1][1:-1]])
+        dialog.count_only(plan)
+    return dialog.finish(plan, competitive)
+
+
 def _context_action(plain, previous, competitive):
     """Only complete commands on a known selection. Free text still goes to Alice."""
     metric = previous["metric"]
+    if re.fullmatch(
+        r"(?:оставь |покажи )?(?:только )?(?:общий )?итог за эти дни(?: и (?:его|это))?", plain.strip(" .?!"),
+    ) and previous["group_by"] == "day":
+        return dialog.finish({**previous, "group_by": None, "measures": ["count"]}, competitive)
     if metric == "submissions" and "по этому кейсу" in plain:
         return _case_share(plain, previous, competitive)
     if "вместо" in plain and re.search(CITY_PATTERN, plain):
@@ -414,19 +471,33 @@ def _context_action(plain, previous, competitive):
 
     obs = Observation(plain)
     groups = [name for name, pattern in GROUPS.items() if obs.take(pattern)]
+    if metric == "participants" and obs.take(r"\bпо дате регистрации\b"):
+        groups.append("day")
+    if metric == "participants" and obs.take(r"\bпо каждому из этих городов\b"):
+        groups.append("city")
     if not groups and obs.take(r"\b(?:за|на)\s+каждый\s+день\b"):
         groups = ["day"]
     if len(groups) != 1:
         return None
-    obs.take(r"\b(?:разложи|увидеть|те\s+же|тех\s+же|оставши\w*|отобранн\w*)\b")
+    requested_share = obs.take(r"\b(?:нужны )?(?:проценты|доли)\s+от общего числа этих участников\b")
+    obs.take(r"\b(?:разложи|увидеть|те\s+же|тех\s+же|оставши\w*|отобранн\w*|эту же статистику|"
+             r"раздели их|каждый день отдельной строкой|отдельное количество таких)\b")
     if metric == "participants":
         obs.take(r"\bребят\w*\b")
     obs.take(rf"\b(?:{METRICS[metric].aliases})\b")
     obs.take(r"\b(?:покаж\w*|разбей|сгруппируй|этих|хочу|отдельно|теперь|а|пожалуйста)\b")
     if re.search(r"[\w%]", obs.mask):
         return None
+    plan = deepcopy(previous)
+    if requested_share:
+        population = plan["filters"] + plan["subset"]
+        if metric != "participants" or len({t[0] for t in population}) != len(population):
+            return None
+        plan["filters"] = population
+        plan["subset"] = []
+        plan["measures"] = ["count", "share"]
     return dialog.resolve(
-        deepcopy(previous), previous, None, groups, competitive=competitive, switched=False,
+        plan, previous, None, groups, competitive=competitive, switched=False,
         ambiguous=False, has_terms=True,
     )
 
@@ -451,7 +522,9 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
         return unsupported()
     plain = message.lower().replace("ё", "е")
     unquoted = re.sub(v1.QUOTED, '""', message)
-    if not unquoted.strip(' "') or BLOCKED.search(unquoted) or v1.CONTACT.search(message):
+    # A predicate after "в программе" does not name another program.
+    guarded = re.sub(r"\bв программе (?=не име\w* (?:выбранного )?кейса\b)", "", unquoted, flags=re.I)
+    if not unquoted.strip(' "') or BLOCKED.search(guarded) or v1.CONTACT.search(message):
         return unsupported()
     if v1.OTHER_ZONE.search(plain):
         return dialog.result("clarify", message="Укажите даты по московскому времени (МСК, UTC+3).")
@@ -483,10 +556,14 @@ def parse_message(message, previous, pending, *, today, years, competitive, infe
             )
         if not previous:
             return dialog.result("clarify", message="Какая группа нужна? Сначала укажите, кого или что посчитать.")
-        if unquoted == message:
-            action = _context_action(plain, previous, competitive)
-            if action:
-                return action
+        if unquoted != message:
+            action = _edit_case(message, previous, competitive)
+        else:
+            action = _edit_period(plain, previous, today, years, competitive)
+            if not action:
+                action = _context_action(plain, previous, competitive)
+        if action:
+            return action
     if not previous:
         question = _generic_count(plain, today, years, competitive)
         if question:
