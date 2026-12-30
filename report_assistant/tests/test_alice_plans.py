@@ -43,7 +43,8 @@ class AlicePlanTests(SimpleTestCase):
     def test_reference_requires_a_resolved_selection(self):
         for wording in (
             "Покажи этих ребят по городам", "А доля среди них?", "Разложи оставшиеся работы по кейсам",
-            "Новый запрос. Покажи этих участников по дням",
+            "Новый запрос. Покажи этих участников по дням", "Из этого числа сколько москвичей?",
+            "Среди этой группы сколько человек из Казани?",
         ):
             with self.subTest(wording=wording):
                 infer = Mock(return_value=proposal())
@@ -52,6 +53,39 @@ class AlicePlanTests(SimpleTestCase):
                 )
                 self.assertEqual(reply["kind"], "clarify")
                 infer.assert_not_called()
+
+    def test_reference_cannot_silently_replace_a_previous_filter(self):
+        prior = parse("Участники из Москвы", proposal(conditions=[condition("city", "eq", "Москвы")]))["plan"]
+        response = parse("Из этого числа сколько казанцев?", proposal(
+            measure="count", conditions=[condition("city", "eq", "казанцев")],
+        ), prior)
+        self.assertEqual(response["kind"], "clarify")
+        response = parse("Из этого числа какой процент с командой?", proposal(
+            "", intent="metric", measure="share", base="all", conditions=[
+                condition("team", "with", "с командой", scope="base"),
+            ],
+        ), prior)
+        self.assertEqual(response["plan"]["filters"], [["city", "eq", "Москва"]])
+        self.assertEqual(response["plan"]["subset"], [["team", "eq", "with"]])
+
+    def test_unproven_share_or_contradictory_membership_cannot_return_a_number(self):
+        for wording, raw in (
+            ("Сколько участников не состоят ни в одной команде?", proposal()),
+            ("Сколько участников не состоят ни в одной команде?", proposal(
+                conditions=[condition("team", "with", "в одной команде")],
+            )),
+            ("Процент участников из Москвы среди участников из Казани?", proposal(
+                measure="share", base="all", conditions=[condition("city", "in", "Москвы", "Казани")],
+            )),
+            ("Доля москвичей среди всех участников, у которых указан город", proposal(
+                measure="share", base="all", conditions=[condition("city", "eq", "москвичей")],
+            )),
+            ("Процент москвичей среди всех участников без команды", proposal(
+                measure="share", base="all", conditions=[condition("city", "eq", "москвичей")],
+            )),
+        ):
+            with self.subTest(wording=wording):
+                self.assertNotEqual(parse(wording, raw)["kind"], "report")
 
     def test_named_metric_overrides_only_redundant_metric_question(self):
         for message, raw, expected in (
@@ -317,6 +351,53 @@ class AliceServiceTests(TestCase):
         self.assertNotIn(self.program.name, str(self.sent))
         self.assertNotIn("88", str(self.sent))
         self.assertEqual(self.sent["previous"]["filters"], [["city", "in"]])
+
+    def test_teamless_selection_then_city_then_explicit_denominator(self):
+        prior = self.ask(
+            "Нужна цифра для слайда. Сколько у нас участников, которые пока не состоят ни в одной команде?",
+            proposal(measure="count", base="all", conditions=[condition("team", "without", "?")]),
+        )
+        self.assertEqual(prior["report"]["total"], 34)
+        city = self.ask("Из этого числа сколько москвичей?", proposal(
+            measure="count", base="all", conditions=[condition("city", "eq", "москвичей", scope="base")],
+        ), prior)
+        self.assertEqual(city["report"]["total"], 15)
+        fraction = self.ask("А если в процентах от всех участников без команды?", proposal(
+            measure="share", base="all", conditions=[condition("team", "without", "без команды")],
+        ), city, "admin")
+        for answer in (fraction, self.follow("Сохрани в Excel", fraction)):
+            report = answer["report"]
+            self.assertEqual((report["total"], report["base_total"], report["share"]), (15, 34, 44.1))
+        switched = self.ask("А от всех участников из Москвы?", proposal(
+            "", base="all", conditions=[condition("city", "eq", "Москвы")],
+        ), fraction)
+        self.assertEqual(switched["report"]["count_label"], "15 из 76 участников")
+        overall = self.ask("А от всех участников?", proposal("", base="all"), switched)
+        self.assertEqual(overall["report"]["count_label"], "15 из 95 участников")
+        refused = self.ask("Сколько участников не состоят ни в одной команде?", proposal(), city)
+        self.assertEqual(refused["kind"], "unsupported")
+        self.assertEqual(self.follow("Из этого числа сколько москвичей?", refused)["kind"], "clarify")
+
+    def test_share_roles_follow_the_question_in_both_directions(self):
+        city = condition("city", "eq", "москвичей", scope="base")
+        team = condition("team", "with", "с командой")
+        cities = condition("city", "in", "Москва", "Казань", scope="base")
+        absent = condition("team", "without", "?")
+        for question, terms, expected in (
+            ("Подскажи, какой процент москвичей среди всех участников с командой?", [city, team], (61, 61, 100)),
+            ("Среди москвичей какой процент участников с командой?", [team, city], (61, 76, 80.3)),
+            ("Какой процент москвичей среди тех, кто не состоит ни в одной команде?",
+             [city, absent], (15, 34, 44.1)),
+            ("Среди всех участников без команды какая часть указала один из городов Москва или Казань? "
+             "Нужны проценты.", [absent, cities], (27, 34, 79.4)),
+            ("Какой процент без команды среди участников из городов Москва или Казань?",
+             [absent, cities], (27, 88, 30.7)),
+            ("Какую долю от всех участников составляют люди с командой?", [team], (61, 95, 64.2)),
+        ):
+            with self.subTest(question=question):
+                result = self.ask(question, proposal(measure="share", base="all", conditions=terms))
+                report = result["report"]
+                self.assertEqual((report["total"], report["base_total"], report["share"]), expected)
 
     def test_base_and_selection_can_reference_same_dimension(self):
         result = self.ask(

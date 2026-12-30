@@ -6,7 +6,9 @@ from copy import deepcopy
 from . import report_dialog as dialog
 from . import report_parser as v1
 from .report_catalog import DIMENSIONS, MAX_CONDITIONS, MAX_VALUES, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
-from .report_language import ALL_TIME, NAMED_MONTH, PERIOD_MENTION, calendar_options
+from .report_language import (
+    ALL_TIME, AMONG_PRIOR, NAMED_MONTH, NO_TEAM, PERIOD_MENTION, calendar_options, denominator_spans,
+)
 from .report_values import CITY_PATTERN, city_name, key
 
 
@@ -120,8 +122,11 @@ def _quoted(text, message):
 FIELD_TITLE = re.compile(r'\bполе\s+[«"“]город[»"”]', re.I)
 FLAGS = {
     ("city", "missing"): r"без\s+города|пуст\w*\s+(?:поле\s+)?город\w*|не\s+указа\w*\s+город",
-    ("city", "present"): r"(?:заполненн|указанн)\w*\s+город\w*|город\s+(?:заполнен|указан)|(?<!не )указал\w*\s+город",
-    ("team", "without"): r"без\s+команды|не\s+(?:наш\w*|вступил\w*|состо\w*)\s+(?:в\s+)?команд\w*",
+    ("city", "present"): (
+        r"(?:заполненн|указанн)\w*\s+город\w*|город\s+(?:заполнен|указан)|"
+        r"(?<!не )(?:указал\w*|указан|указавш\w*)\s+город"
+    ),
+    ("team", "without"): NO_TEAM,
     ("original_case", "missing"): r"без\s+(?:выбранного\s+)?(?:исходного\s+)?кейса|не\s+было\s+кейса",
     ("original_case", "present"): r"(?:исходный\s+)?кейс\s+(?:заполнен|указан)",
     ("original_case", "unknown"): r"неизвестн\w*\s+(?:\w+\s+)?кейс\w*|кейс\s+неизвестен",
@@ -361,6 +366,54 @@ def _normalize_base(raw, plain):
     return raw
 
 
+def _condition_spans(item, text, plain, flags):
+    """Use the same predicates as validation, even when Alice paraphrased a fixed flag."""
+    predicate = item["field"], item["operation"]
+    if predicate in flags:
+        yield from re.finditer(rf"\b(?:{FLAGS[predicate]})\b", plain)
+    else:
+        for quote in item["text"]:
+            yield from re.finditer(r"(?<!\w)" + re.escape(key(quote)) + r"(?!\w)", text)
+
+
+def _ground_share(raw, message, flags):
+    """Check proposed roles against the actual locations of the validated evidence."""
+    text = key(message)
+    plain = re.sub(v1.QUOTED, lambda match: " " * len(match[0]), text)
+    spans = list(denominator_spans(plain))
+    if re.search(AMONG_PRIOR, plain):
+        if any(not re.match(AMONG_PRIOR, plain[start:]) for start, _ in spans):
+            return False
+        raw["base"] = "previous"
+        for item in raw["conditions"]:
+            item["scope"] = "selection"
+        return True
+    if not spans:
+        return True
+    if len(spans) != 1:
+        return False
+    start, end = spans[0]
+    for item in raw["conditions"]:
+        roles = set()
+        for match in _condition_spans(item, text, plain, flags):
+            if start <= match.start() and match.end() <= end:
+                roles.add("base")
+            elif match.end() <= start or match.start() >= end:
+                roles.add("selection")
+            else:
+                return False
+        if len(roles) != 1:
+            return False
+        item["scope"] = roles.pop()
+    if any(item["scope"] == "base" for item in raw["conditions"]):
+        raw["base"] = ""
+    elif re.search(r"\b(?:всех|общего)\b", plain[start:end]):
+        raw["base"] = "all"
+    else:
+        return False
+    return True
+
+
 def _apply(raw, plan, message, switched):
     measure, base = raw["measure"], raw["base"]
     if measure:
@@ -376,9 +429,20 @@ def _apply(raw, plan, message, switched):
         dialog.reset(plan, field)
     flags = _flags(message)
     terms = [_condition(item, message, flags) for item in raw["conditions"]]
-    if any(term not in terms for term in flags.values()):
-        raise ValueError
+    for term in flags.values():
+        if term not in terms:
+            if share and term == ["city", "present", None]:
+                return dialog.result("clarify", message="Считать долю среди указавших город или их долю среди всех?")
+            raise ValueError
     _check_evidence(raw, message, plan["metric"], terms)
+    if share:
+        if not _ground_share(raw, message, flags):
+            return dialog.result("clarify", message="Какая группа должна составлять 100% и какую часть посчитать?")
+        base = raw["base"]
+    if re.search(AMONG_PRIOR, key(re.sub(v1.QUOTED, "", message))):
+        previous = plan["filters"] + plan["subset"]
+        if any(term[0] == old[0] and term != old for term in terms for old in previous):
+            return dialog.result("clarify", message="Сохранить прежнее условие или заменить его?")
     denominator = any(item["scope"] == "base" for item in raw["conditions"])
     if denominator and base:
         raise ValueError
@@ -443,7 +507,8 @@ def interpret(message, previous, infer, *, today, years, competitive, refers_to_
         if options and not (previous or explicit or raw["conditions"] or raw["group_by"] or raw["clear"]):
             if not re.search(r"\bзарегистрирова\w*\b", plain):
                 return dialog.ask_metric(options, competitive)
-        if len(explicit) > 1 or not metric or (raw["intent"] == "metric" and explicit != {metric}):
+        inherited = refers_to_previous and not switched and not explicit
+        if len(explicit) > 1 or not metric or (raw["intent"] == "metric" and explicit != {metric} and not inherited):
             if raw["conditions"] or raw["group_by"] or raw["measure"] == "share" or raw["clear"] or raw["base"]:
                 return dialog.result("clarify", message="Укажите один показатель и условия для него.")
             return dialog.ask_metric(options, competitive, explicit)
@@ -456,6 +521,8 @@ def interpret(message, previous, infer, *, today, years, competitive, refers_to_
             else:
                 raise ValueError
         plan = new_plan(metric) if switched else deepcopy(previous)
+        if not raw["measure"] and "share" in plan["measures"] and any(denominator_spans(plain)):
+            raw["measure"] = "share"
         if not any(raw[field] for field in ("metric", "period", "measure", "base", "conditions", "group_by", "clear")):
             raise ValueError
         result = _apply(raw, plan, message, switched)

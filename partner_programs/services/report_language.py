@@ -1,8 +1,40 @@
-"""Recognize report dates in Russian and resolve missing years from program data."""
+"""Shared Russian report expressions and calendar resolution."""
 
 import re
 from calendar import monthrange
 from datetime import date, timedelta
+
+AMONG_PRIOR = (
+    r"\b(?:из|среди)\s+(?:них|этих|отобранных|оставшихся|этого\s+(?:числа|количества)|"
+    r"этой\s+(?:группы|выборки))\b"
+)
+NO_TEAM = (
+    r"\b(?:без\s+команды|не\s+(?:наш\w*|вступил\w*|состо\w*|вход\w*|вош\w*)\s+"
+    r"(?:(?:ни\s+)?в\s+(?:одн\w+\s+)?)?команд\w*)\b"
+)
+BASE_START = re.compile(
+    r"\b(?:среди|(?:от|для)\s+(?:тех|участник\w*|всех|общего\s+(?:числа|количества))|"
+    r"из\s+(?:тех|числа|участник\w*))\b"
+)
+BASE_END = re.compile(
+    r"\b(?:сколько|какой|какая|какую|каков\w*|составля\w*|занима\w*|покаж\w*|посчита\w*|"
+    r"(?P<verb>имеют|имеет|живет|живут|состо\w*|приходится|уже))\b|[?!.;]|"
+    r",(?!\s*(?:кто|котор\w*|у\s+котор\w*|указавш\w*)\b)"
+)
+
+
+def denominator_spans(plain):
+    """Offsets of explicit reference populations in the supplied, quote-masked text."""
+    for marker in BASE_START.finditer(plain):
+        for end in BASE_END.finditer(plain, marker.end()):
+            # A verb in "среди тех, кто состоит ..." qualifies the population.
+            if end["verb"] and re.search(r"\b(?:кто|котор\w*)\b", plain[marker.end():end.start()]):
+                continue
+            yield marker.start(), end.start()
+            break
+        else:
+            yield marker.start(), len(plain)
+
 
 MONTHS = (
     ("январь", "января", "январе"),
