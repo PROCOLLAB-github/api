@@ -22,6 +22,19 @@ def parse(text, raw, prior=None):
 
 
 class CalendarAndEvidenceTests(SimpleTestCase):
+    def test_same_period_rejects_missing_conflicting_or_ambiguous_context(self):
+        prior = parse("Участники за май 2025", proposal(period="май 2025"))["plan"]
+        for wording, context, proposal_changes in (
+            ("Сколько участников за этот же период?", None, {}),
+            ("Сколько участников в тот же день?", prior, {}),
+            ("Сколько участников за этот же период и за апрель?", prior, {"period": "апрель"}),
+            ("Сколько участников за тот же период с 3 мая?", prior, {"boundary": "start"}),
+            ("Сколько участников за этот же период и в тот же день?", prior, {}),
+        ):
+            with self.subTest(wording=wording):
+                result = parse(wording, proposal(measure="count", **proposal_changes), context)
+                self.assertNotEqual(result["kind"], "report")
+
     def test_calendar_variants_and_duration(self):
         for phrase, wanted in (
             ("20-го марта 2025 года", ("2025-03-20", "2025-03-20")),
@@ -105,6 +118,21 @@ class FollowupTests(TestCase):
         self.assertEqual(result.status_code, 200)
         self.assertEqual(infer.called, raw is not None, text)
         return result.data
+
+    def test_share_uses_the_signed_period_when_the_model_repeats_a_date(self):
+        prior = self.ask("Сколько участников с командой в декабре 2025 года?", proposal(
+            period="декабре 2025 года", measure="count", conditions=[condition("team", "with", "с командой")],
+        ))
+        self.assertEqual(prior["report"]["total"], 61)
+        for period in ("?", "этот же период", "январь 2026 года", ""):
+            with self.subTest(period=period):
+                result = self.ask("А каков их процент от всех участников за этот же период?", proposal(
+                    measure="share", base="all", period=period,
+                ), prior)
+                self.assertEqual(result["kind"], "report")
+                report = result["report"]
+                self.assertEqual(report["period"], prior["report"]["period"])
+                self.assertEqual((report["total"], report["base_total"], report["share"]), (61, 95, 64.2))
 
     def test_case_without_submissions_in_period_and_unknown_case(self):
         for name, kind in (("Логистика", "report"), ("Новый кейс", "clarify")):
