@@ -4,6 +4,7 @@ import re
 from calendar import monthrange
 from datetime import date, timedelta
 
+SAME_PERIOD = r"\b(?:за|в)\s+(?:этот|тот)\s+же\s+(день|период)\b"
 AMONG_PRIOR = (
     r"\b(?:из|среди)\s+(?:них|этих|отобранных|оставшихся|этого\s+(?:числа|количества)|"
     r"этой\s+(?:группы|выборки))\b"

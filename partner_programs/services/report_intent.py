@@ -7,7 +7,7 @@ from . import report_dialog as dialog
 from . import report_parser as v1
 from .report_catalog import DIMENSIONS, MAX_CONDITIONS, MAX_VALUES, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
 from .report_language import (
-    ALL_TIME, AMONG_PRIOR, DURATION, NAMED_MONTH, NO_TEAM, PERIOD_MENTION,
+    ALL_TIME, AMONG_PRIOR, DURATION, NAMED_MONTH, NO_TEAM, PERIOD_MENTION, SAME_PERIOD,
     calendar_options, dated_span, denominator_spans,
 )
 from .report_values import CITY_PATTERN, city_name, inflected, key
@@ -208,6 +208,15 @@ def _condition(item, message, flags):
 
 def _period(raw, message, previous, today, years):
     quote, boundary = raw["period"], raw["boundary"]
+    repeated = re.findall(SAME_PERIOD, key(re.sub(v1.QUOTED, "", message)))
+    if repeated:
+        if boundary or not previous.get("start") or len(repeated) != 1 or (
+            repeated[0] == "день" and previous["start"] != previous["end"]
+        ):
+            return {}
+        # Retain the signed interval. The model may paraphrase the reference or
+        # invent dates. Leave all dates in the question for the conflict check below.
+        quote = ""
     remainder = message
     for condition in raw["conditions"]:
         if condition["operation"] in ("eq", "in", "not_in"):

@@ -11,7 +11,8 @@ from . import report_parser as v1
 from .report_dialog import unsupported
 from .report_catalog import DIMENSIONS, METRICS, UNKNOWN_ORIGINAL_CASE, new_plan
 from .report_language import (
-    AMONG_PRIOR, NO_TEAM, PERIOD_MENTION, calendar_options, denominator_spans, looks_temporal, period_options,
+    AMONG_PRIOR, NO_TEAM, PERIOD_MENTION, SAME_PERIOD,
+    calendar_options, denominator_spans, looks_temporal, period_options,
 )
 from .report_values import CITY_PATTERN, city_name, inflected, key
 
@@ -42,7 +43,6 @@ MISSING_CITY = (
 )
 MISSING_CASE = r"\bбез\s+(?:выбранного\s+)?(?:исходного\s+)?кейса(?:\s+при\s+сдаче)?\b"
 UNKNOWN_CASE = r"\b(?:исходный\s+кейс\s+неизвестен|(?:имеет\s+)?неизвестный\s+исходный\s+кейс)\b"
-SAME_PERIOD = r"\b(?:за|в)\s+(?:этот|тот)\s+же\s+(день|период)\b"
 PRESENT_CITY = r"\b(?:указа\w*\s+(?:свой\s+)?город\w*|с\s+указанн\w*\s+город\w*)\b"
 ALL_BASE = (
     r"\b(?:от\s+всех(?:\s+(?:участник\w*|регистраци\w*|сдач\w*|работ\w*))?|"
@@ -51,7 +51,7 @@ ALL_BASE = (
     r"всех\s+участник\w*\s+программ\w*)\b"
 )
 REFERENCE = re.compile(
-    rf"{AMONG_PRIOR}|\b(?:они|этих|оставши\w*|отобранн\w*|предыдущ\w*|те\s+же|тех\s+же|"
+    rf"{AMONG_PRIOR}|{SAME_PERIOD}|\b(?:они|этих|оставши\w*|отобранн\w*|предыдущ\w*|те\s+же|тех\s+же|"
     r"такой\s+же|тот\s+же|по\s+этому\s+кейсу|вместо|продли\w*\s+период|эти\s+дни|"
     r"(?:эту|ту)\s+же\s+статистику|(?:этого|того)\s+же\s+года|"
     r"измени\w*\s+(?:начало|конец)\s+периода|замени\w*(?=\s+[\x22«“])|(?:раздели|разбей)\s+их)\b"

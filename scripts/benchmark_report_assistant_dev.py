@@ -222,7 +222,9 @@ DEC31_DIALOGS = [
     (i + 200, (question, prev + 200 if prev else None))
     for i, (question, prev) in DEC30 if i in DEC31_IDS
 ]
-METERED_PARTS = {**DEC30_PARTS, "dec31-dialogs": DEC31_DIALOGS}
+DEC31_PERIOD = [(772, (DEC30_QUESTIONS[472], None)), (773, (DEC30_QUESTIONS[473], 772))]
+METERED_PARTS = {**DEC30_PARTS, "dec31-dialogs": DEC31_DIALOGS, "dec31-period": DEC31_PERIOD}
+METERED_IDS = {index for batch in METERED_PARTS.values() for index, _ in batch}
 ACCEPTANCE.update(METERED_PARTS)
 
 
@@ -328,7 +330,7 @@ def consume(index, path, infer, message, previous, trace):
 
     require(connection.get_autocommit() and provider.ai_enabled())
     cap = provider._limit()
-    require(cap == (DEC30_CAP if 401 <= index <= 510 or index - 200 in DEC31_IDS else CAP))
+    require(cap == (DEC30_CAP if index in METERED_IDS else CAP))
     meter, created = ReportAttempt.objects.get_or_create(
         id=key(index), defaults={"kind": "qa", "source": "qa", "scenario": key(0)},
     )
@@ -479,7 +481,10 @@ def evaluate_batch(part):
             require(ReportAttempt.objects.filter(pk=key(1201), kind="qa_reconciled").exists())
             items = [(1301, items[0][1]), (302, (items[1][1][0], 1301)), *items[2:]]
         indices = [index for index, _ in items]
-        expected = {"pilot": 5, "repeat": 5, "dec30-shares": 9, "dec30-cities": 1, "dec31-dialogs": 51}.get(part, 25)
+        expected = {
+            "pilot": 5, "repeat": 5, "dec30-shares": 9, "dec30-cities": 1,
+            "dec31-dialogs": 51, "dec31-period": 2,
+        }.get(part, 25)
         require(len(indices) == len(set(indices)) == expected)
         require(items[0][1][1] is None)
         for position, (_, (question, prev)) in enumerate(items):
@@ -509,8 +514,8 @@ def evaluate_batch(part):
         if part == "dec30-cities":
             require(account.spent_microrub >= 31_180_200)
         require(timezone.now().astimezone(MSK).date().isoformat() == "2026-12-30")
-    if part == "dec31-dialogs":
-        require(account.spent_microrub >= 31_180_200)
+    if part in ("dec31-dialogs", "dec31-period"):
+        require(account.spent_microrub >= (34_031_400 if part == "dec31-period" else 31_180_200))
         require(timezone.now().astimezone(MSK).date().isoformat() == "2026-12-31")
     emit("START", part=part, spent=account.spent_microrub, reserved=account.reserved_microrub,
          cap=provider._limit())
